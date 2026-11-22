@@ -78,6 +78,7 @@ for name in (
     "homeassistant.helpers",
     "homeassistant.helpers.dispatcher",
     "homeassistant.helpers.entity_platform",
+    "homeassistant.helpers.event",
     "homeassistant.helpers.restore_state",
     "homeassistant.exceptions",
     "serial_asyncio_fast",

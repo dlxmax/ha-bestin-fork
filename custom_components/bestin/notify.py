@@ -61,6 +61,40 @@ def async_notify_unavailable(
     )
 
 
+def _is_korean(hass: HomeAssistant) -> bool:
+    """HA 언어가 한국어인지 — Whether Home Assistant is set to Korean."""
+    return str(getattr(hass.config, "language", "") or "").lower().startswith("ko")
+
+
+def async_notify_gateway_offline(
+    hass: HomeAssistant, entry: ConfigEntry, target: str, minutes: int
+) -> None:
+    """RS-485 어댑터(EW11) 끊김 알림 — Tell the user the RS-485 adapter has been away for a while.
+
+    HA 언어가 한국어면 한국어로, 그 밖에는 영어로만 보냅니다.
+    Korean when Home Assistant is set to Korean, English only otherwise.
+    """
+    if _is_korean(hass):
+        title = "BESTIN: 어댑터 연결 끊김"
+        message = (
+            f"BESTIN 어댑터({target})가 {minutes}분 넘게 응답하지 않아요. 엔티티는 "
+            "사용할 수 없음으로 표시돼요. 어댑터(EW11)의 전원과 네트워크를 확인해 주세요. "
+            "응답하면 자동으로 다시 연결돼요.\n\n"
+            "연결이 복구되면 이 알림은 자동으로 사라져요."
+        )
+    else:
+        title = "BESTIN: Adapter offline"
+        message = (
+            f"The BESTIN adapter at {target} has not answered for {minutes} minutes, "
+            "so its entities are unavailable. Check the adapter's power and network "
+            "link; the integration reconnects by itself once it answers.\n\n"
+            "This notification clears itself once the connection recovers."
+        )
+    persistent_notification.async_create(
+        hass, title=title, message=message, notification_id=_notification_id(entry)
+    )
+
+
 def async_notify_auth_failed(
     hass: HomeAssistant, entry: ConfigEntry, detail: str
 ) -> None:
