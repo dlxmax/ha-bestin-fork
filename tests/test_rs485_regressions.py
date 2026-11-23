@@ -628,6 +628,34 @@ check("diagnostics snapshot reports an empty queue", ctrl_q.diagnostics_snapshot
 asyncio.run(ctrl_q.queue.put({"n": 1}))
 check("diagnostics snapshot counts a queued command", ctrl_q.diagnostics_snapshot()["queue_size"], 1)
 
+# 0xA1 answers the wallpad's once-a-second 0x21 poll with every room in one packet (clock + 4 bytes per room).
+# Real frame from a 5-room wallpad (the clock reads 09:35). It repeats the per-room 0x91 data, so it only goes to diagnostics.
+ctrl_s = object.__new__(controller.BestinController)
+ctrl_s.gateway_type = "General"
+ctrl_s.devices = {}
+a1 = bytearray.fromhex("02281da1" "15" "092305" "1118" "00ea" "0156" "00e9" "0214" "00e9" "0156" "00e9" "0114" "00e7" "5f")
+check("0xA1 summary is handled", ctrl_s.handle_device_packet(a1), True)
+check("0xA1 summary creates no devices", ctrl_s.devices, {})
+check("0xA1 clock", ctrl_s.heating_summary["time"], "09:35")
+check("0xA1 rooms: heating bit, setpoint with half degree, current temperature",
+      [(r["mode"], r["heating"], r["setpoint"], r["current"]) for r in ctrl_s.heating_summary["rooms"]],
+      [(1, True, 24.0, 23.4), (1, False, 22.5, 23.3), (2, False, 20.0, 23.3), (1, False, 22.5, 23.3), (1, False, 20.0, 23.1)])
+bad = bytearray(a1); bad[7] = 4
+check("0xA1 whose room count does not match its length is ignored", ctrl_s.parse_heating_summary(bad), None)
+bad = bytearray(a1); bad[5] = 24
+check("0xA1 with an hour of 24 is ignored", ctrl_s.parse_heating_summary(bad), None)
+# 0xA2 answers the wallpad's 0x22 (which carried the clock 10:02) with the same layout as 0xA1. Real frames.
+a2 = bytearray.fromhex("02281da2" "5b" "0a0205" "1118" "00ed" "0156" "00ea" "0214" "00eb" "0156" "00ec" "0114" "00e9" "03")
+check("0xA2 reply is handled and read like 0xA1", (ctrl_s.handle_device_packet(a2), ctrl_s.heating_summary["time"]), (True, "10:02"))
+check("the wallpad's 0x22 and 0x42 requests count as understood",
+      [ctrl_s.handle_device_packet(bytearray.fromhex(f)) for f in ("02280d22" "5b010a0200000000" "6e", "02280b42" "70010200000" "0" "1b")], [True, True])
+# The wallpad's own poll requests are understood (nothing to read); an unknown command still counts as not handled.
+for name, frame in (("heating status poll", "02280611" "00" "00"), ("all-room poll", "02280621" "15" "06"),
+                    ("device-info poll", "02280601" "12" "00"), ("energy poll", "02d10702" "58" "00" "91"),
+                    ("gas poll", "0231000000000000" "0000")):
+    check(f"{name} is understood", ctrl_s.handle_device_packet(bytearray.fromhex(frame)), True)
+check("an unknown command is still not handled", ctrl_s.handle_device_packet(bytearray.fromhex("02281042" + "00" * 12)), False)
+
 # Cold water total is a 4-byte BCD field like the other meters (#3). Packets
 # from #3's diagnostics and from upstream's capture used above.
 ctrl_e = object.__new__(controller.BestinController)
