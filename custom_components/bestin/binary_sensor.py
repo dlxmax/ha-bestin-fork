@@ -76,6 +76,9 @@ class BestinBinarySensor(BestinDevice, BinarySensorEntity):
         # Entity names ("Door Lock" / "Away Mode") come from
         # BestinDevice.__init__, which applies the friendly type label to all
         # MAIN_DEVICES types since v1.4.11.
+        # A cut-off unit's overload error is a "problem" binary sensor.
+        if device.info.device_type == "cutoff:overload":
+            self._attr_device_class = BinarySensorDeviceClass.PROBLEM
         if device_type == "doorlock":
             # HA 규약: True = 해제, False = 잠김. 월패드도 해제 시 True 를
             # 보고하므로 그대로 매핑됩니다.

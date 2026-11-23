@@ -628,6 +628,42 @@ check("diagnostics snapshot reports an empty queue", ctrl_q.diagnostics_snapshot
 asyncio.run(ctrl_q.queue.put({"n": 1}))
 check("diagnostics snapshot counts a queued command", ctrl_q.diagnostics_snapshot()["queue_size"], 1)
 
+# Standby-power cut-off units answer on the energy bus: 02 <41|42|43> 08 91 <seq> <circuits> <status> <checksum>.
+# Real replies from a wallpad with three units (status 0x16 each). Unit 0x43 used to be dropped by the framer.
+import ast
+_hub_tree = ast.parse(open(os.path.join(REPO, "hub.py"), encoding="utf-8").read())
+_fn = next(f for c in _hub_tree.body if isinstance(c, ast.ClassDef) and c.name == "ConnectionManager"
+           for f in c.body if isinstance(f, ast.FunctionDef) and f.name == "_is_supported_packet_header")
+_fn.decorator_list = []
+_ns = {}
+exec(compile(ast.Module([_fn], []), "hub.py", "exec"), _ns)
+check("framer accepts the three cut-off unit headers",
+      [_ns["_is_supported_packet_header"](h) for h in (0x41, 0x42, 0x43)], [True, True, True])
+check("framer still rejects an unknown header", _ns["_is_supported_packet_header"](0x44), False)
+
+ctrl_c = object.__new__(controller.BestinController)
+ctrl_c.gateway_type = "General"
+ctrl_c.hub_id = "hub"
+ctrl_c.devices = {}
+ctrl_c.entity_groups = {}
+ctrl_c.timestamp = 0
+ctrl_c.add_device_callback = lambda signal, device: None
+for frame in ("02410891" "6b0116a2", "02420891" "6f0116a1", "02430891" "730116c0"):
+    check("cut-off reply is handled", ctrl_c.handle_device_packet(bytearray.fromhex(frame)), True)
+got = {d.info.device_type: set() for d in ctrl_c.devices.values()}
+check("cut-off units become four binary sensors each", sorted(got),
+      ["cutoff:cut", "cutoff:cutvalue", "cutoff:mode", "cutoff:overload"])
+check("three units x four sensors", len(ctrl_c.devices), 12)
+unit1 = {k.split("_", 3)[3]: d.info.state for k, d in ctrl_c.devices.items() if k.startswith("bestin_cutoff_1_")}
+check("status 0x16 reads as mode off, not cut, value status on, no overload",
+      unit1, {"mode_1": False, "cut_1": False, "cutvalue_1": True, "overload_1": False})
+ctrl_c.handle_device_packet(bytearray.fromhex("02410891" "6b01" "5a" "00"))   # 0x5a = overload + cut off + mode on
+unit1 = {k.split("_", 3)[3]: d.info.state for k, d in ctrl_c.devices.items() if k.startswith("bestin_cutoff_1_")}
+check("overload and cut-off bits are read", (unit1["overload_1"], unit1["cut_1"], unit1["mode_1"]), (True, True, False))
+check("a status byte outside the valid set is ignored", ctrl_c.parse_cutoff(bytearray.fromhex("02410891" "6b01" "00" "00")), None)
+check("a frame whose length does not match its circuit count is ignored",
+      ctrl_c.parse_cutoff(bytearray.fromhex("02410891" "6b02" "16" "00")), None)
+
 # Cold water total is a 4-byte BCD field like the other meters (#3). Packets
 # from #3's diagnostics and from upstream's capture used above.
 ctrl_e = object.__new__(controller.BestinController)

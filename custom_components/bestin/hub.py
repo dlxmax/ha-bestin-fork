@@ -69,7 +69,7 @@ class ConnectionManager:
     def _is_supported_packet_header(header: int) -> bool:
         """Check whether a byte can be a BESTIN packet header (from siisee11's fork)."""
         return (
-            header in (0x17, 0x28, 0x31, 0x32, 0x41, 0x42, 0x61, 0xD1)
+            header in (0x17, 0x28, 0x31, 0x32, 0x41, 0x42, 0x43, 0x61, 0xD1)
             or 0x50 <= header <= 0x5F  # AIO
             or 0x30 <= header <= 0x3F  # Gen2
         )

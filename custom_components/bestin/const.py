@@ -115,6 +115,12 @@ DEVICE_PLATFORM_MAP = {
     "outlet:powercons": Platform.SENSOR.value,
     "energy": Platform.SENSOR.value,
     "doorlock": Platform.SWITCH.value,
+    # standby-power cut-off units on the energy bus (0x41–0x43).
+    "cutoff": Platform.BINARY_SENSOR.value,
+    "cutoff:mode": Platform.BINARY_SENSOR.value,
+    "cutoff:cut": Platform.BINARY_SENSOR.value,
+    "cutoff:cutvalue": Platform.BINARY_SENSOR.value,
+    "cutoff:overload": Platform.BINARY_SENSOR.value,
     "elevator": Platform.SWITCH.value,
     "elevator:up": Platform.SWITCH.value,
     "elevator:direction": Platform.SENSOR.value,
@@ -165,6 +171,7 @@ FRIENDLY_TYPE_NAMES: dict[str, str] = {
     "ventil": "Ventilation",
     "mode": "Away Mode",
     "doorlock": "Door Lock",
+    "cutoff": "Standby Cut-off",
     "energy": "Energy",
     "elevator": "Elevator",
 }
