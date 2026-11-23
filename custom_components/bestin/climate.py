@@ -314,13 +314,23 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
 
     @property
     def max_temp(self) -> int:
-        """Max tempreature."""
-        return 40
+        """Max tempreature (the heating controller's own limit when it has reported one)."""
+        return self._heating_limit("max_temp", 40)
 
     @property
     def min_temp(self) -> int:
-        """Min tempreature."""
-        return 5
+        """Min tempreature (the heating controller's own limit when it has reported one)."""
+        return self._heating_limit("min_temp", 5)
+
+    def _heating_limit(self, key: str, default: int) -> int:
+        """Read a limit from the RS-485 0x81 device info.
+
+        The controller reports it every 5 minutes; until then (and on gateways that
+        never do) the old fixed 5-40 C range stands.
+        """
+        info = getattr(getattr(self.hub, "api", None), "heating_info", None)
+        value = info.get(key) if isinstance(info, dict) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else default
 
     @property
     def target_temperature_step(self) -> float:

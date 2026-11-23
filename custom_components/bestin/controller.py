@@ -93,6 +93,9 @@ class AsyncQueue:
 
 class BestinController:
     """Controller for managing Bestin devices and communication."""
+    # heating controller device info (0x81); None until the first reply
+    heating_info: dict | None = None
+
 
     def __init__(
         self, 
@@ -478,6 +481,42 @@ class BestinController:
         packet.extend(bytearray([0] * (length - 5)))
         return packet
 
+    def parse_heating_info(self, packet: bytes) -> dict | None:
+        """Parse the heating controller's device info (0x81, 18 bytes).
+
+        The wallpad asks (0x01) every 5 minutes and the heating controller answers 0x81.
+        This is a fixed spec sheet, not a measurement: room count, supported features,
+        settable temperature range, vendor and firmware date. Out-of-range frames give None.
+        Field table: guide/rs485-protocol.md
+        """
+        if len(packet) != 18:
+            return None
+        rooms, flags1, flags2, min_temp, max_temp, vendor = packet[5:11]
+        fw_year, fw_month, fw_day, fw_build, protocol_main, protocol_sub = packet[11:17]
+        if not (1 <= rooms <= 8 and flags1 & 0xE0 == 0 and flags2 & 0xF0 == 0
+                and 5 <= min_temp <= 20 and 21 <= max_temp <= 50
+                and vendor >= 1 and 1 <= fw_month <= 12 and 1 <= fw_day <= 31):
+            return None
+        return {
+            "rooms": rooms,
+            "half_degree_step": bool(flags1 & 0x01),
+            "outing": bool(flags1 & 0x02),
+            "sleep": bool(flags1 & 0x04),
+            "reservation": bool(flags1 & 0x08),
+            "pause": bool(flags1 & 0x10),
+            "ai": bool(flags2 & 0x01),
+            "outside_temperature": bool(flags2 & 0x02),
+            "boiler": bool(flags2 & 0x04),
+            "leak": bool(flags2 & 0x08),
+            "min_temp": min_temp,
+            "max_temp": max_temp,
+            "vendor": vendor,
+            "firmware_date": f"{2000 + fw_year:04d}-{fw_month:02d}-{fw_day:02d}",
+            "firmware_build": fw_build,
+            "protocol_version": f"{protocol_main}.{protocol_sub}",
+            "raw": bytes(packet[5:17]).hex(" "),
+        }
+
     def parse_thermostat(self, packet: bytearray) -> tuple[dict, int]:
         """Parse thermostat data from a packet"""
         room_id = packet[5] & 0x0F
@@ -735,6 +774,11 @@ class BestinController:
                     room_id, device_state = self.parse_thermostat(packet)
                     device_id = f"thermostat_{room_id}"
                     self.set_device(device_id, device_state)
+                elif command == 0x81:
+                    info = self.parse_heating_info(packet)
+                    if info is not None:
+                        self.heating_info = info
+                        return True
             elif (
                 (self.gateway_type == "General" and packet_len == 30) or
                 (self.gateway_type == "AIO" and packet_len in [20, 22]) or
@@ -813,6 +857,7 @@ class BestinController:
             "connected": self.is_alive,
             "reconnect_attempts": getattr(self.connection, "reconnect_attempts", None),
             "queue_size": len(self.queue.queue),
+            "heating_info": self.heating_info,
             "packets_total": self.packets_total,
             "packet_types": dict(self.packet_types),
             "recent_packets": list(self.recent_packets),

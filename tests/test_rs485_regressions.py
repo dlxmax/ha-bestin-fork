@@ -628,6 +628,44 @@ check("diagnostics snapshot reports an empty queue", ctrl_q.diagnostics_snapshot
 asyncio.run(ctrl_q.queue.put({"n": 1}))
 check("diagnostics snapshot counts a queued command", ctrl_q.diagnostics_snapshot()["queue_size"], 1)
 
+# 0x81 is the heating controller's device info (reply to the wallpad's 0x01 request, every 5 minutes):
+# a fixed spec sheet, not a measurement. Real frame from a wallpad with 5 rooms. It must be stored, must NOT
+# be parsed as a 0x91 thermostat status (it once showed up as a 132 C thermostat), and must reach climate limits.
+info_pkt = bytearray.fromhex("022812811205" "1d03" "0528" "100e0416" "0101" "06" "9d")
+ctrl_i = object.__new__(controller.BestinController)
+ctrl_i.gateway_type = "General"
+ctrl_i.hub_id = "hub"
+ctrl_i.devices = {}
+ctrl_i.entity_groups = {}
+ctrl_i.timestamp = 0
+ctrl_i.heating_info = None
+ctrl_i.add_device_callback = lambda signal, device: None
+check("0x81 device info is handled", ctrl_i.handle_device_packet(info_pkt), True)
+check("0x81 creates no devices at all", ctrl_i.devices, {})
+hi = ctrl_i.heating_info
+check("device info rooms", hi["rooms"], 5)
+check("device info temperature limits", (hi["min_temp"], hi["max_temp"]), (5, 40))
+check("device info flags 0x1d: half degree, sleep, reservation, pause, no outing",
+      (hi["half_degree_step"], hi["outing"], hi["sleep"], hi["reservation"], hi["pause"]),
+      (True, False, True, True, True))
+check("device info flags 0x03: ai and outside temperature, no boiler, no leak",
+      (hi["ai"], hi["outside_temperature"], hi["boiler"], hi["leak"]), (True, True, False, False))
+check("device info vendor and firmware date", (hi["vendor"], hi["firmware_date"]), (16, "2014-04-22"))
+check("device info firmware build and protocol version", (hi["firmware_build"], hi["protocol_version"]), (1, "1.6"))
+bad = bytearray(info_pkt); bad[5] = 0
+check("device info with 0 rooms is rejected", ctrl_i.parse_heating_info(bad), None)
+bad = bytearray(info_pkt); bad[9] = 4
+check("device info with a min temperature below 5 is rejected", ctrl_i.parse_heating_info(bad), None)
+check("device info of the wrong length is rejected", ctrl_i.parse_heating_info(info_pkt[:-1]), None)
+
+ent_i = object.__new__(climate.BestinClimate)
+ent_i.hub = types.SimpleNamespace(api=types.SimpleNamespace(heating_info=None))
+check("climate keeps 5-40 until the controller reported its limits", (ent_i.min_temp, ent_i.max_temp), (5, 40))
+ent_i.hub.api.heating_info = {"min_temp": 8, "max_temp": 35}
+check("climate uses the controller's own limits", (ent_i.min_temp, ent_i.max_temp), (8, 35))
+ent_i.hub = types.SimpleNamespace(api=types.SimpleNamespace())
+check("climate keeps 5-40 on gateways without device info", (ent_i.min_temp, ent_i.max_temp), (5, 40))
+
 # Cold water total is a 4-byte BCD field like the other meters (#3). Packets
 # from #3's diagnostics and from upstream's capture used above.
 ctrl_e = object.__new__(controller.BestinController)
