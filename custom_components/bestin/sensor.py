@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.const import (
     UnitOfEnergy,
     UnitOfPower,
+    UnitOfTemperature,
     UnitOfVolume,
     UnitOfVolumeFlowRate
 )
@@ -57,6 +58,7 @@ DEVICE_ICON = {
 }
 
 DEVICE_CLASS = {
+    "heating:outsidetemp": SensorDeviceClass.TEMPERATURE,
     "light:dcvalue": SensorDeviceClass.POWER,
     "outlet:cutvalue": SensorDeviceClass.POWER,
     "outlet:powercons": SensorDeviceClass.POWER,
@@ -82,6 +84,7 @@ DEVICE_CLASS = {
 }
 
 DEVICE_UNIT = {
+    "heating:outsidetemp": UnitOfTemperature.CELSIUS,
     "light:dcvalue": UnitOfPower.WATT,
     "outlet:cutvalue": UnitOfPower.WATT,
     "outlet:powercons": UnitOfPower.WATT,
@@ -149,6 +152,7 @@ TOTAL_INCREASING_TYPES = {
 #
 # Instantaneous readings: can go up or down between updates.
 MEASUREMENT_TYPES = {
+    "heating:outsidetemp",
     "light:dcvalue", "outlet:cutvalue", "outlet:powercons",
     "electric:realtime", "gas:realtime", "heat:realtime",
     "hotwater:realtime", "water:realtime",

@@ -115,6 +115,9 @@ DEVICE_PLATFORM_MAP = {
     "outlet:powercons": Platform.SENSOR.value,
     "energy": Platform.SENSOR.value,
     "doorlock": Platform.SWITCH.value,
+    # outside temperature and AI mode the heating controller reports (0x42 request / 0xC2 reply).
+    "heating": Platform.SENSOR.value,
+    "heating:outsidetemp": Platform.SENSOR.value,
     "elevator": Platform.SWITCH.value,
     "elevator:up": Platform.SWITCH.value,
     "elevator:direction": Platform.SENSOR.value,
@@ -165,6 +168,7 @@ FRIENDLY_TYPE_NAMES: dict[str, str] = {
     "ventil": "Ventilation",
     "mode": "Away Mode",
     "doorlock": "Door Lock",
+    "heating": "Heating",
     "energy": "Energy",
     "elevator": "Elevator",
 }

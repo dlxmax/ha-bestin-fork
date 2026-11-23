@@ -641,6 +641,28 @@ for hexpkt, want in (
     got = ctrl_e.parse_energy(bytearray.fromhex(hexpkt))
     check("energy totals read 4 bytes each", {k: v["total"] for k, v in got.items()}, want)
 
+# The wallpad occasionally sends the outside temperature (0x42, here 2 C) and the heating controller answers
+# 0xC2 with the temperature and the AI mode. Real reply from the wallpad: 02 28 0a c2 70 | 02 01 32 23 | 88.
+ctrl_o = object.__new__(controller.BestinController)
+ctrl_o.gateway_type = "General"
+ctrl_o.hub_id = "hub"
+ctrl_o.devices = {}
+ctrl_o.entity_groups = {}
+ctrl_o.timestamp = 0
+ctrl_o.add_device_callback = lambda signal, device: None
+real_c2 = bytearray.fromhex("02280ac27002013223" "88")
+check("0xC2 reply is handled", ctrl_o.handle_device_packet(real_c2), True)
+got_o = {d.info.device_type: d.info.state for d in ctrl_o.devices.values()}
+check("only the outside temperature becomes an entity", got_o, {"heating:outsidetemp": 2.0})
+check("the AI mode is kept for the diagnostics", ctrl_o.special_function, {"outside_temp": 2.0, "ai_mode": True})
+check("nothing is kept before the first 0xC2 frame", object.__new__(controller.BestinController).special_function, None)
+check("outside temperature with the half-degree and sign bits",
+      ctrl_o.parse_special_function(bytearray.fromhex("02280ac27082" "0132" "23" "00"))["outside_temp"], -2.0)
+check("half degree", ctrl_o.parse_special_function(bytearray.fromhex("02280ac27042" "0132" "23" "00"))["outside_temp"], 2.5)
+check("AI mode off", ctrl_o.parse_special_function(bytearray.fromhex("02280ac27002" "0232" "23" "00"))["ai_mode"], False)
+check("a mode outside the valid set is ignored", ctrl_o.parse_special_function(bytearray.fromhex("02280ac27002" "0332" "23" "00")), None)
+check("an outside temperature above 60 is ignored", ctrl_o.parse_special_function(bytearray.fromhex("02280ac2703d" "0132" "23" "00")), None)
+
 print()
 print("FAILURES:", failures if failures else "none")
 sys.exit(1 if failures else 0)

@@ -93,6 +93,8 @@ class AsyncQueue:
 
 class BestinController:
     """Controller for managing Bestin devices and communication."""
+    # last 0xC2 reply (outside temperature, AI mode); None until the first one
+    special_function: dict | None = None
 
     def __init__(
         self, 
@@ -478,6 +480,25 @@ class BestinController:
         packet.extend(bytearray([0] * (length - 5)))
         return packet
 
+    def parse_special_function(self, packet: bytes) -> dict | None:
+        """Parse the heating controller's special-function reply (0xC2, 10 bytes).
+
+        The wallpad occasionally sends the outside temperature (whole degrees C) with 0x42 and the
+        heating controller answers 0xC2: 02 28 0a C2 <seq> <outside temp> <AI mode> <2 unconfirmed
+        bytes> <checksum>. Layout:
+        outside temperature = bits 0-5 whole degrees, bit 6 = +0.5, bit 7 = negative; AI mode 1 = on, 2 = off.
+        """
+        if len(packet) != 10:
+            return None
+        outside, mode = packet[5], packet[6]
+        if outside & 0x3F > 60 or mode not in (1, 2):
+            return None
+        temperature = (outside & 0x3F) + (0.5 if outside & 0x40 else 0.0)
+        return {
+            "outside_temp": -temperature if outside & 0x80 else temperature,
+            "ai_mode": mode == 1,
+        }
+
     def parse_thermostat(self, packet: bytearray) -> tuple[dict, int]:
         """Parse thermostat data from a packet"""
         room_id = packet[5] & 0x0F
@@ -721,6 +742,16 @@ class BestinController:
         """Handle a device packet"""
         packet_len = len(packet)
         header = packet[1]
+        # 0xC2 is 10 bytes long but is not the length-less format of gas and ventilation (its third byte
+        # is the length, 0x0a). Handled first so it cannot touch the sequence number.
+        if header == 0x28 and packet_len == 10 and packet[3] == 0xC2:
+            special = self.parse_special_function(packet)
+            if special is None:
+                return False
+            # AI mode is read-only and has no entity; it is kept for the diagnostics.
+            self.special_function = special
+            self.set_device("heating_1", {"outside_temp": special["outside_temp"]}, is_sub=True)
+            return True
         command = packet[2] if packet_len == 10 else packet[3]
         room_id = device_state = device_id = None
         
@@ -816,6 +847,7 @@ class BestinController:
             "packets_total": self.packets_total,
             "packet_types": dict(self.packet_types),
             "recent_packets": list(self.recent_packets),
+            "special_function": self.special_function,
         }
     
     async def handle_packet_queue(self, queue: dict):
