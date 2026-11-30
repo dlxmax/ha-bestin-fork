@@ -1,0 +1,8 @@
+BESTIN integration for Home Assistant (dlxmax/ha-bestin-fork)
+
+Based on lunDreame/ha-bestin (https://github.com/lunDreame/ha-bestin),
+Copyright 2024-2025 lunDreame, released under the Apache License 2.0.
+
+Includes fixes taken from these forks of that project:
+- laz-/ha-bestin, siisee11/ha-bestin, Camblin/ha-bestin (Apache License 2.0)
+- pjb5592/ha-bestin

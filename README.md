@@ -87,6 +87,7 @@ iPark 스마트홈 앱 / 클라우드 옵션은 따로 하드웨어가 필요 �
 - 어댑터 설치는 [guide/install.md](./guide/install.md)를 보세요. / *Adapter setup in [install guide](./guide/install.md).*
   - 연결이 잘 됐는지는 시리얼 포트 모니터로 확인하세요. BESTIN 월패드의 프레임은 `02`로 시작해요. [예시](./guide/packet_dump.txt). / *Verify the link with a serial port monitor. BESTIN frames start with `02`. See [sample data](./guide/packet_dump.txt).*
   - 디밍 세대는 [디밍 예시](./guide/dimming_packet_dump.txt)를 보세요. / *For dimming-light households, see the [dimming sample](./guide/dimming_packet_dump.txt).*
+  - 패킷을 직접 읽어야 한다면 [RS-485 프로토콜 안내서](./guide/rs485-protocol.md)를 보세요. / *To read packets yourself, see the [RS-485 protocol primer](./guide/rs485-protocol.en.md).*
 
 ## 기능 / Features
 

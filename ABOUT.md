@@ -38,13 +38,13 @@
 
 ## 라이선스 / License
 
-원본 [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)에는 오픈 소스 라이선스가 없고, 원작자는 "Copyright (c) 2026 lunDreame. All rights reserved."라고만 밝히고 있어요. 그래서 이 포크에도 라이선스 파일이 없어요.  
-*The upstream [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) has no open source license; its author states only "Copyright (c) 2026 lunDreame. All rights reserved." This fork therefore has no license file either.*
+이 포크는 [Apache License 2.0](./LICENSE)을 따라요. 원본 [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)은 처음부터 Apache-2.0으로 배포됐고, 2026-02에 원본 저장소에서 라이선스 파일만 지워졌어요. 이 포크의 원본 코드는 모두 그 전에 배포된 버전에서 왔어요. 출처는 [NOTICE](./NOTICE)를 보세요.  
+*This fork is under the [Apache License 2.0](./LICENSE). The upstream [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) was released under Apache-2.0 from its first commit; in 2026-02 only the license file was removed upstream. All upstream code in this fork comes from versions released before that. See [NOTICE](./NOTICE) for attribution.*
 
 ## 감사의 말 / Acknowledgments
 
 - [@lunDreame](https://github.com/lunDreame): 원본 통합 작성자.<br>*Original integration author.*
-- [@laz-](https://github.com/laz-): [포크](https://github.com/laz-/ha-bestin)에서 RS-485 연결이 끊긴 뒤 다시 연결하지 않던 문제, 두 번째 가스 밸브 (0x32), 온도조절기 켜기/끄기 등을 찾아 고쳤고, 이 포크가 그 수정을 가져왔어요.<br>*Found and fixed, in [their fork](https://github.com/laz-/ha-bestin), the RS-485 connection that never came back after a drop, the second gas valve (0x32), thermostat turn on/off and more; this fork takes those fixes.*
+- [@laz-](https://github.com/laz-): [포크](https://github.com/laz-/ha-bestin)에서 RS-485 연결이 끊긴 뒤 다시 연결하지 않던 문제, 두 번째 가스 밸브 (0x32), 온도조절기 켜기/끄기 등을 찾아 고쳤고, 이 포크가 그 수정을 가져왔어요. 명령 대기열과 어댑터 연결 수정, RS-485 프로토콜 안내서도 보내 줬어요.<br>*Found and fixed, in [their fork](https://github.com/laz-/ha-bestin), the RS-485 connection that never came back after a drop, the second gas valve (0x32), thermostat turn on/off and more; this fork takes those fixes. Also contributed the command queue and adapter connection fixes and the RS-485 protocol primer.*
 - [@pjb5592](https://github.com/pjb5592): [포크](https://github.com/pjb5592/ha-bestin)에서 로컬 환기 팬 속도 오류, 밝기 조절이 없는 Gen2 조명이 나타나지 않던 문제 등을 찾아 고쳤고, 이 포크가 그 수정을 가져왔어요.<br>*Found and fixed, in [their fork](https://github.com/pjb5592/ha-bestin), a crash reading the local ventilation fan speed, Gen2 lights without dimming that never appeared, and more; this fork takes those fixes.*
 - [@Kevrik](https://github.com/Kevrik): [포크](https://github.com/Kevrik/ha-bestin)에 실제 가스 밸브 패킷을 남겨 줬고, 이 포크의 테스트가 그 패킷을 써요.<br>*Shared real gas valve packet captures in [their fork](https://github.com/Kevrik/ha-bestin); this fork's tests use them.*
 - [@Camblin](https://github.com/Camblin): [포크](https://github.com/Camblin/ha-bestin)에서 로컬 온도조절기 상태 비트를 해석했고, 이 포크는 그걸로 난방 중 / 대기 상태를 보여 줘요.<br>*Decoded the local thermostat status bits in [their fork](https://github.com/Camblin/ha-bestin); this fork uses them to show heating or idle.*
@@ -57,3 +57,4 @@
 - [guide/iparkapp.md](./guide/iparkapp.md): iPark 스마트홈 앱 옵션 상세 / *iPark Smarthome App option in detail*
 - [guide/center.md](./guide/center.md): 기존 클라우드 옵션 (1.0 / 2.0) / *existing cloud option (v1.0 / v2.0)*
 - [guide/install.md](./guide/install.md): RS-485 어댑터 설치 / *RS-485 adapter install*
+- [guide/rs485-protocol.md](./guide/rs485-protocol.md): RS-485 프로토콜 안내서 / *RS-485 protocol primer ([English](./guide/rs485-protocol.en.md))*
