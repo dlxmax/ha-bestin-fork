@@ -121,6 +121,9 @@ DEVICE_PLATFORM_MAP = {
     "cutoff:cut": Platform.BINARY_SENSOR.value,
     "cutoff:cutvalue": Platform.BINARY_SENSOR.value,
     "cutoff:overload": Platform.BINARY_SENSOR.value,
+    # outside temperature and AI mode the heating controller reports (0x42 request / 0xC2 reply).
+    "heating": Platform.SENSOR.value,
+    "heating:outsidetemp": Platform.SENSOR.value,
     "elevator": Platform.SWITCH.value,
     "elevator:up": Platform.SWITCH.value,
     "elevator:direction": Platform.SENSOR.value,
@@ -172,6 +175,7 @@ FRIENDLY_TYPE_NAMES: dict[str, str] = {
     "mode": "Away Mode",
     "doorlock": "Door Lock",
     "cutoff": "Standby Cut-off",
+    "heating": "Heating",
     "energy": "Energy",
     "elevator": "Elevator",
 }
