@@ -565,13 +565,14 @@ class BestinHub:
     
     async def connect(self, host: str = None, port: int = None) -> bool:
         """Connect to the hub."""
-        if not self.connection or not self.available:
+        if not self.connection or not self.connection.is_connected():
             self.connection = ConnectionManager(self.conn_str(host, port))
         else:
             await self.connection.close()
 
-        await self.connection.connect()
-        return self.available
+        # available 은 끊긴 뒤에도 잠시 True 이므로 여기서는 쓰지 않습니다.
+        # Not self.available: that stays True for a grace period after a drop.
+        return await self.connection.connect()
     
     def _refresh_entities(self) -> None:
         """Re-write entity state so availability changes show up at once."""
@@ -621,7 +622,7 @@ class BestinHub:
         self.stop_watchdog()
         if self.api:
             await self.api.stop()
-        if self.connection and self.available:
+        if self.connection and self.connection.is_connected():
             await self.connection.close()
         if self.gateway_mode:
             self.gateway_mode = None

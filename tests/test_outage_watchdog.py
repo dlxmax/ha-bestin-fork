@@ -114,6 +114,11 @@ async def main() -> None:
     srv.close()
     await cm.close()
 
+    # 처음부터 거부된 연결은 유예 시간과 상관없이 실패여야 합니다 (설정 화면, 설정 재시도).
+    # A refused first connect must report failure despite the grace period (config flow, setup retry).
+    probe = hub_mod.BestinHub(MagicMock(), None)
+    check("refused hub.connect() returns False", await probe.connect("127.0.0.1", port), False)
+
 
 asyncio.run(main())
 
