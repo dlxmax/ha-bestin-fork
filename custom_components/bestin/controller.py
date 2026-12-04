@@ -543,6 +543,36 @@ class BestinController:
             "protocol_version": f"{protocol_main}.{protocol_sub}",
             "raw": bytes(packet[5:17]).hex(" "),
         }
+    def parse_cutoff(self, packet: bytes) -> tuple[int, dict] | None:
+        """Parse a standby-power cut-off unit's status reply (0x91; units 0x41–0x43).
+
+        02 <40+unit> <len> 91 <seq> <circuits> <status per circuit> <checksum>. The status byte is
+        laid out as follows:
+          bits 0-1: 1 = mode true, 2 = mode false   (what "mode" means is not confirmed)
+          bits 2-3: 4 = not cut, 8 = cut off        (power to the circuit is cut)
+          bits 4-5: 0 = false, 16 or 32 = true      ("cut-off value status")
+          bits 6-7: 0 = ok, 64 = overload error
+        None for values outside the valid set.
+        Returns (unit number, {sub id: bool}), sub ids like "overload_1" (name, circuit).
+        """
+        if len(packet) < 8 or packet[1] not in (0x41, 0x42, 0x43):
+            return None
+        circuits = packet[5]
+        if not 1 <= circuits <= 8 or len(packet) != 7 + circuits:
+            return None
+        state: dict[str, bool] = {}
+        for index in range(circuits):
+            status = packet[6 + index]
+            if status & 0x03 not in (1, 2) or status & 0x0C not in (4, 8):
+                return None
+            if status & 0x30 not in (0x00, 0x10, 0x20) or status & 0xC0 not in (0x00, 0x40):
+                return None
+            number = index + 1
+            state[f"mode_{number}"] = status & 0x03 == 1
+            state[f"cut_{number}"] = status & 0x0C == 8
+            state[f"cutvalue_{number}"] = status & 0x30 != 0
+            state[f"overload_{number}"] = status & 0xC0 == 0x40
+        return packet[1] - 0x40, state
 
     def parse_thermostat(self, packet: bytearray) -> tuple[dict, int]:
         """Parse thermostat data from a packet"""
@@ -817,6 +847,12 @@ class BestinController:
                 for device, state in device_state.items():
                     device_id = f"{device}_{room_id}"
                     self.set_device(device_id, state, is_sub=True)
+            elif header in (0x41, 0x42, 0x43):
+                parsed = self.parse_cutoff(packet)
+                if parsed is not None:
+                    room_id, device_state = parsed
+                    device_id = f"cutoff_{room_id}"
+                    self.set_device(device_id, device_state, is_sub=True)
             elif header == 0xD1:
                 device_state = self.parse_energy(packet)
                 for room_id, state in device_state.items():
