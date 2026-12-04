@@ -7,7 +7,7 @@ from homeassistant.const import Platform
 
 DOMAIN = "bestin"
 NAME = "BESTIN"
-VERSION = "1.4.34"
+VERSION = "1.4.35"
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
