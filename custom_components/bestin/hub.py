@@ -5,12 +5,14 @@ import asyncio
 import serial_asyncio_fast as serial_asyncio
 import socket
 
-from typing import cast
+from datetime import timedelta
+from typing import Callable, cast
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PORT, CONF_USERNAME
 from homeassistant.core import HomeAssistant, Event, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_time_interval
 
 from .const import (
     DOMAIN,
@@ -27,6 +29,7 @@ from .const import (
     NEW_SWITCH,
 )
 from .center import BestinCenterAPI
+from .notify import async_clear_unavailable, async_notify_gateway_offline
 from .controller import BestinController
 from .iparkapp import BestinIparkAppAPI
 from .errors import BestinIparkAppError, IparkAppConnectionError
@@ -37,6 +40,12 @@ from .until import check_ip_or_serial
 # A dead peer never ACKs, so wait_closed() can take very long or never return; if the
 # socket does not close within this many seconds it is dropped with abort().
 CLOSE_TIMEOUT = 2.0
+
+# Escalation by how long the link has been down. Short blips (the 30 s quiet-bus timeout does
+# this routinely) must not flicker entities, so they only turn unavailable after OFFLINE_GRACE.
+OFFLINE_GRACE = 60.0    # seconds down -> entities unavailable
+NOTIFY_AFTER = 300.0    # seconds down -> HA notification
+WATCHDOG_INTERVAL = 15  # seconds between checks
 
 
 class ConnectionManager:
@@ -50,6 +59,8 @@ class ConnectionManager:
         self.reader: asyncio.StreamReader = None
         self.writer: asyncio.StreamWriter = None
         self.reconnect_attempts: int = 0
+        # When the link was first seen down (monotonic); None while connected.
+        self.down_since: float | None = None
         self.last_reconnect_attempt: float = None
         self.next_attempt_time: float = None
         # 받기와 보내기 작업이 동시에 다시 연결하지 않도록 합니다.
@@ -102,6 +113,7 @@ class ConnectionManager:
             LOGGER.error(f"Connection failed: {e!r}")
             await self._close_writer()
             return False
+        self.down_since = None
         LOGGER.info("Connection established successfully.")
         return True
 
@@ -147,6 +159,12 @@ class ConnectionManager:
         except OSError as e:
             LOGGER.debug(f"Could not set TCP keepalive: {e}")
 
+    def down_for(self) -> float | None:
+        """Seconds the link has been continuously down, or None while it is up."""
+        if self.down_since is None:
+            return None
+        return time.monotonic() - self.down_since
+
     def is_connected(self) -> bool:
         """Check if the connection is active."""
         try:
@@ -191,6 +209,8 @@ class ConnectionManager:
                 # Another task reconnected while this one waited for the
                 # lock; closing that fresh connection would undo it.
                 return True
+            if self.down_since is None:
+                self.down_since = time.monotonic()
             await self._close_writer()
 
             current_time = time.time()
@@ -359,6 +379,9 @@ class BestinHub:
             self.gateway_mode = None
         self.entity_groups: dict[str, set[str]] = {}
         self.entity_to_id: dict[str, str] = {}
+        self._offline = False
+        self._notified = False
+        self._unsub_watchdog: Callable[[], None] | None = None
         # 허브 디바이스의 레지스트리 id (__init__.py 에서 설정).
         # Registry id of the hub device, set in __init__.py.
         self.device_id: str | None = None
@@ -387,7 +410,8 @@ class BestinHub:
     def available(self) -> bool:
         """Check if the hub is available."""
         if self.connection:
-            return self.connection.is_connected()
+            # Ignore brief drops; only a link that stayed down past OFFLINE_GRACE is unavailable.
+            return self.connection.is_connected() or not self._offline
         return True
     
     @property
@@ -541,19 +565,64 @@ class BestinHub:
     
     async def connect(self, host: str = None, port: int = None) -> bool:
         """Connect to the hub."""
-        if not self.connection or not self.available:
+        if not self.connection or not self.connection.is_connected():
             self.connection = ConnectionManager(self.conn_str(host, port))
         else:
             await self.connection.close()
 
-        await self.connection.connect()
-        return self.available
+        # available 은 끊긴 뒤에도 잠시 True 이므로 여기서는 쓰지 않습니다.
+        # Not self.available: that stays True for a grace period after a drop.
+        return await self.connection.connect()
     
+    def _refresh_entities(self) -> None:
+        """Re-write entity state so availability changes show up at once."""
+        devices = getattr(self.api, "devices", None) or {}
+        for device in list(devices.values()):
+            device.update_callbacks()
+
+    @callback
+    def _watchdog(self, _now=None) -> None:
+        """Turn a long outage into unavailable entities and a notification; undo on recovery."""
+        down = self.connection.down_for() if self.connection else None
+        if down is None:
+            if self._offline or self._notified:
+                LOGGER.info("BESTIN adapter %s: connection restored", self.hub_id)
+                self._offline = False
+                self._notified = False
+                async_clear_unavailable(self.hass, self.entry)
+                self._refresh_entities()
+            return
+        if down >= OFFLINE_GRACE and not self._offline:
+            LOGGER.warning(
+                "BESTIN adapter %s: link down for %d s, marking entities unavailable",
+                self.hub_id, int(down),
+            )
+            self._offline = True
+            self._refresh_entities()
+        if down >= NOTIFY_AFTER and not self._notified:
+            self._notified = True
+            async_notify_gateway_offline(
+                self.hass, self.entry, str(self.hub_id), int(down // 60)
+            )
+
+    def start_watchdog(self) -> None:
+        """Check the link every WATCHDOG_INTERVAL seconds."""
+        if self.connection and not self._unsub_watchdog:
+            self._unsub_watchdog = async_track_time_interval(
+                self.hass, self._watchdog, timedelta(seconds=WATCHDOG_INTERVAL)
+            )
+
+    def stop_watchdog(self) -> None:
+        if self._unsub_watchdog:
+            self._unsub_watchdog()
+            self._unsub_watchdog = None
+
     async def async_close(self) -> None:
         """Close the hub connection."""
+        self.stop_watchdog()
         if self.api:
             await self.api.stop()
-        if self.connection and self.available:
+        if self.connection and self.connection.is_connected():
             await self.connection.close()
         if self.gateway_mode:
             self.gateway_mode = None
@@ -596,6 +665,9 @@ class BestinHub:
                 self.async_add_device_callback,
             )
             await self.api.start()
+            # Do not leave a stale outage notification behind after a reload.
+            async_clear_unavailable(self.hass, self.entry)
+            self.start_watchdog()
         except OSError:
             self.api = None
             raise
