@@ -93,6 +93,14 @@ class BestinBinarySensor(BestinDevice, BinarySensorEntity):
         # renders a generic on/off binary sensor.
 
     @property
+    def entity_registry_enabled_default(self) -> bool:
+        """차단 장치의 mode 와 cutvalue 는 뜻을 확인하지 못해 기본으로 꺼 둡니다.
+
+        Off by default for a cut-off unit's mode and cutvalue: their meaning is not confirmed.
+        """
+        return self._device_info.device_type not in ("cutoff:mode", "cutoff:cutvalue")
+
+    @property
     def is_on(self) -> bool | None:
         """Return True when the underlying state is truthy."""
         state = self._device_info.state

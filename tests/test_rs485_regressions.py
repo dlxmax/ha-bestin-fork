@@ -729,6 +729,19 @@ check("a status byte outside the valid set is ignored", ctrl_c.parse_cutoff(byte
 check("a frame whose length does not match its circuit count is ignored",
       ctrl_c.parse_cutoff(bytearray.fromhex("02410891" "6b02" "16" "00")), None)
 
+# Three circuits make the reply 10 bytes long, the same as a door lock packet. It must not create a door lock.
+for header in (0x41, 0x42, 0x43):
+    ctrl_c.devices = {}
+    ctrl_c.entity_groups = {}
+    frame3 = bytearray([0x02, header, 0x0A, 0x91, 0x6B, 0x03, 0x16, 0x16, 0x5A, 0x00])
+    check(f"three-circuit reply from {header:#x} is handled", ctrl_c.handle_device_packet(frame3), True)
+    check("three circuits x four sensors, no door lock",
+          (len(ctrl_c.devices), any("doorlock" in k for k in ctrl_c.devices)), (12, False))
+ctrl_c.devices = {}
+ctrl_c.entity_groups = {}
+ctrl_c.handle_device_packet(bytearray.fromhex("0241800001" "0000000000"))
+check("a real door lock packet still makes a door lock", [k for k in ctrl_c.devices if "doorlock" in k] != [], True)
+
 # Cold water total is a 4-byte BCD field like the other meters (#3). Packets
 # from #3's diagnostics and from upstream's capture used above.
 ctrl_e = object.__new__(controller.BestinController)

@@ -97,7 +97,6 @@ class BestinController:
     heating_summary: dict | None = None
     # heating controller device info (0x81); None until the first reply
     heating_info: dict | None = None
-
     # last 0xC2 reply (outside temperature, AI mode); None until the first one
     special_function: dict | None = None
 
@@ -510,6 +509,7 @@ class BestinController:
                 "current": (now_hi * 256 + now_lo) / 10,
             })
         return {"time": f"{hour:02d}:{minute:02d}", "rooms": entries}
+
     def parse_heating_info(self, packet: bytes) -> dict | None:
         """Parse the heating controller's device info (0x81, 18 bytes).
 
@@ -545,6 +545,7 @@ class BestinController:
             "protocol_version": f"{protocol_main}.{protocol_sub}",
             "raw": bytes(packet[5:17]).hex(" "),
         }
+
     def parse_cutoff(self, packet: bytes) -> tuple[int, dict] | None:
         """Parse a standby-power cut-off unit's status reply (0x91; units 0x41–0x43).
 
@@ -575,6 +576,7 @@ class BestinController:
             state[f"cutvalue_{number}"] = status & 0x30 != 0
             state[f"overload_{number}"] = status & 0xC0 == 0x40
         return packet[1] - 0x40, state
+
     def parse_special_function(self, packet: bytes) -> dict | None:
         """Parse the heating controller's special-function reply (0xC2, 10 bytes).
 
@@ -846,6 +848,15 @@ class BestinController:
             # AI mode is read-only and has no entity; it is kept for the diagnostics.
             self.special_function = special
             self.set_device("heating_1", {"outside_temp": special["outside_temp"]}, is_sub=True)
+            return True
+        # 회로가 3개인 차단 장치의 답도 10바이트라서 (세 번째 바이트가 길이 0x0a) 도어락으로 잘못 읽혔습니다.
+        # A cut-off unit with three circuits also answers in 10 bytes (third byte = length 0x0a) and was
+        # read as a door lock. Real door lock packets never have 0x0a there.
+        if header in (0x41, 0x42, 0x43) and packet_len == 10 and packet[2] == 0x0A:
+            parsed = self.parse_cutoff(packet) if packet[3] == 0x91 else None
+            if parsed is None:
+                return False
+            self.set_device(f"cutoff_{parsed[0]}", parsed[1], is_sub=True)
             return True
         command = packet[2] if packet_len == 10 else packet[3]
         room_id = device_state = device_id = None
