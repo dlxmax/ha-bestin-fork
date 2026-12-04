@@ -93,6 +93,8 @@ class AsyncQueue:
 
 class BestinController:
     """Controller for managing Bestin devices and communication."""
+    # all-room heating summary (0xA1); None until the first reply
+    heating_summary: dict | None = None
 
     def __init__(
         self, 
@@ -478,6 +480,32 @@ class BestinController:
         packet.extend(bytearray([0] * (length - 5)))
         return packet
 
+    def parse_heating_summary(self, packet: bytes) -> dict | None:
+        """Parse the all-room heating summary reply (0xA1).
+
+        The wallpad polls (0x21) about once a second and the heating controller answers with every
+        room in one packet: 02 28 <len> A1 <seq> <hour> <minute> <rooms> {<mode+valve> <setpoint>
+        <current, 2 bytes>} x rooms <checksum>. It repeats what the per-room 0x91 packets carry, so it creates no
+        entities and is kept for the diagnostics (cross-checking).
+        """
+        if len(packet) < 9:
+            return None
+        hour, minute, rooms = packet[5], packet[6], packet[7]
+        if not (hour <= 23 and minute <= 59 and 1 <= rooms <= 8 and len(packet) == 8 + rooms * 4 + 1):
+            return None
+        entries = []
+        for room in range(rooms):
+            mode_byte, setpoint, now_hi, now_lo = packet[8 + room * 4: 12 + room * 4]
+            if mode_byte & 0xE0 or setpoint & 0x80:
+                return None
+            entries.append({
+                "mode": mode_byte & 0x0F,
+                "heating": bool(mode_byte & 0x10),
+                "setpoint": (setpoint & 0x3F) + (0.5 if setpoint & 0x40 else 0.0),
+                "current": (now_hi * 256 + now_lo) / 10,
+            })
+        return {"time": f"{hour:02d}:{minute:02d}", "rooms": entries}
+
     def parse_thermostat(self, packet: bytearray) -> tuple[dict, int]:
         """Parse thermostat data from a packet"""
         room_id = packet[5] & 0x0F
@@ -763,6 +791,16 @@ class BestinController:
                 room_id, device_state = parse_func(packet)
                 device_id = f"{device_type}_{room_id}"
                 self.set_device(device_id, device_state)
+        elif header == 0x28 and command in (0xA1, 0xA2):
+            summary = self.parse_heating_summary(packet)
+            if summary is not None:
+                self.heating_summary = summary
+                return True
+        elif (packet_len == 10 and command == 0x00) or (packet_len in (6, 7) and command in (0x01, 0x02, 0x11, 0x21)) \
+                or (header == 0x28 and ((packet_len == 13 and command == 0x22) or (packet_len == 11 and command == 0x42))):
+            # The wallpad's own requests (status and device-info polls, 0x22 carrying the clock, 0x42 carrying the outside temperature):
+            # nothing to read, the replies are handled separately.
+            return True
         elif command not in [0x00, 0x11, 0x21, 0xA1]:
             pass
             #LOGGER.warning(f"Unknown device packet: {packet.hex()}")
@@ -813,6 +851,7 @@ class BestinController:
             "connected": self.is_alive,
             "reconnect_attempts": getattr(self.connection, "reconnect_attempts", None),
             "queue_size": len(self.queue.queue),
+            "heating_summary": self.heating_summary,
             "packets_total": self.packets_total,
             "packet_types": dict(self.packet_types),
             "recent_packets": list(self.recent_packets),
