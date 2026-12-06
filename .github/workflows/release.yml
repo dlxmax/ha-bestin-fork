@@ -1,0 +1,38 @@
+name: Release zip
+
+# 릴리스를 게시하면 HACS가 내려받을 bestin.zip을 만들어 첨부합니다.
+# On a published release, build bestin.zip for HACS and attach it.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach bestin.zip to"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+
+      # HACS zip_release는 통합 구성요소 파일이 zip 최상위에 있어야 합니다.
+      # HACS zip_release expects the integration files at the zip root.
+      - name: Build bestin.zip
+        run: |
+          cd custom_components/bestin
+          zip -r "$GITHUB_WORKSPACE/bestin.zip" . -x '__pycache__/*' '*.pyc'
+
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" bestin.zip --clobber
