@@ -46,10 +46,13 @@ V2_LOGIN_URL = f"{V2_CENTER_URL}/v3/auth/login"
 
 # 새 기기(UUID) 등록. 공식 앱과 같은 순서예요: 단지 목록(valley) → 등록
 # (registration, 월패드에 6자리 번호가 떠요) → 확인(verify). 세 곳 모두 X-API-KEY 가
-# 있어야 해요. 2026-12 부터 valley 는 키 없이 401 이에요 (#26).
+# 있어야 해요. valley 가 키 없이 401 인 걸 2026-12-07 에 알았어요 (#26). 로그인이
+# 키를 요구하기 시작한 2026-11-17 무렵(#11, #12)과 같은 변경일 가능성이 커요.
 # Registering a new device (UUID), in the official app's order: complex list
 # (valley), then registration (the wallpad shows a 6-digit code), then verify.
-# All three need X-API-KEY; since 2026-12 valley answers 401 without it (#26).
+# All three need X-API-KEY. Valley answering 401 without it was found on
+# 2026-12-07 (#26), most likely the same change that made login need the key
+# around 2026-11-17 (#11, #12).
 V2_VALLEY_URL = f"{V2_CENTER_URL}/v3/auth/valley"
 V2_REGISTRATION_URL = f"{V2_CENTER_URL}/v3/auth/registration"
 V2_VERIFY_URL = f"{V2_CENTER_URL}/v3/auth/verify"

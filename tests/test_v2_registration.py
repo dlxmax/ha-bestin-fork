@@ -1,8 +1,10 @@
 """Offline test for issue #26: Smart Home 2.0 device registration in setup.
 
 The guide sent new users to center.hdc-smart.com/v3/auth/valley for their
-complex code and to a Colab notebook for the UUID. Since 2026-12 valley answers
-401 without the app's X-API-KEY, so new users could not get past setup. The
+complex code and to a Colab notebook for the UUID. Valley answers 401 without
+the app's X-API-KEY (found 2026-12-07; most likely the same change that made
+login need the key around 2026-11-17, #11/#12), so new users could not get past
+setup. The
 setup now registers the device itself, the way the official app
 (com.mobiletalk.valley 1.5.4) does:
 
