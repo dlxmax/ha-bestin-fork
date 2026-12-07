@@ -26,6 +26,31 @@
                     "version": "Version"
                 }
             },
+            "center_v2_start": {
+                "description": "Smart Home 2.0 needs a device UUID registered with your wallpad. Setting up for the first time? Register this Home Assistant now. It takes about a minute, and you need to be at the wallpad.",
+                "menu_options": {
+                    "center_v2_register": "Register this Home Assistant (new)",
+                    "center_v2": "I already have a UUID"
+                }
+            },
+            "center_v2_register": {
+                "description": "1. On the wallpad, open **Register mobile device**. If it sits behind admin mode, see the [guide]({center_guide_url}).\n2. Pick your complex, enter your dong and ho, then submit. The wallpad shows a 6-digit code.{report}",
+                "data": {
+                    "site": "Apartment complex",
+                    "dong": "Dong (building)",
+                    "ho": "Ho (unit)"
+                },
+                "data_description": {
+                    "dong": "As in your address, for example 101.",
+                    "ho": "As in your address, for example 1203."
+                }
+            },
+            "center_v2_verify": {
+                "description": "Enter the 6-digit code shown on the wallpad.{report}",
+                "data": {
+                    "code": "Code on the wallpad"
+                }
+            },
             "center_v1": {
                 "data": {
                     "ip_address": "IP address",
@@ -79,7 +104,9 @@
             "network_error": "A network error has occurred.",
             "directory_lookup_failed": "Could not look up the site directory.",
             "unknown": "An unknown error has occurred.",
-            "unknown_detail": "Unexpected error: {err}"
+            "unknown_detail": "Unexpected error: {err}",
+            "registration_failed": "Registration failed. {err}",
+            "verify_failed": "The code was not accepted. {err}"
         }
     },
     "options": {

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 import asyncio
+import secrets
 import voluptuous as vol
 
 from homeassistant.core import callback
@@ -48,8 +49,13 @@ from .const import (
     DEFAULT_MAX_SEND_RETRY,
     DEFAULT_PACKET_VIEWER,
     V2_API_KEY,
+    V2_DEVICE_ALIAS,
     V2_LOGIN_BODY,
     V2_LOGIN_URL,
+    V2_REGISTRATION_URL,
+    V2_USER_AGENT,
+    V2_VALLEY_URL,
+    V2_VERIFY_URL,
 )
 from .iparkapp import fetch_directory
 from .report import (
@@ -80,6 +86,17 @@ CENTER_GUIDE_URL = f"{_GUIDE_BASE}/center.md"
 DUTY_CYCLE_GUIDE_URL = (
     f"{_GUIDE_BASE}/iparkapp.md#슬로우-듀티-사이클-제어--slow-duty-cycle-control"
 )
+
+def v2_new_uuid() -> str:
+    """공식 앱과 같은 모양의 기기 UUID / A device UUID shaped like the app's.
+
+    앱(generateUUID)은 "xxxx-xxxx-9xxx-yxxx-xxxx" 를 써요. y 는 8, 9, a, b 중 하나예요.
+    The app (generateUUID) uses "xxxx-xxxx-9xxx-yxxx-xxxx", y being 8, 9, a or b.
+    """
+    h = secrets.token_hex(9)
+    y = "89ab"[secrets.randbelow(4)]
+    return f"{h[0:4]}-{h[4:8]}-9{h[8:11]}-{y}{h[11:14]}-{h[14:18]}"
+
 
 class ConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for BESTIN."""
@@ -282,7 +299,7 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
             if user_input[CONF_VERSION] == CONF_VERSION_1:
                 return await self.async_step_center_v1()
             else:
-                return await self.async_step_center_v2()
+                return await self.async_step_center_v2_start()
 
         return self.async_show_form(
             step_id="center",
@@ -359,10 +376,14 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(title=user_input[CONF_UUID], data=user_input)
 
+        # 방금 등록했다면 UUID 를 채워 둬요. / Prefill the UUID we just registered.
+        registered = getattr(self, "_v2_reg", {}).get("verified_uuid")
         data_schema = vol.Schema({
             vol.Required("elevator_number", default=1): ConfigFlow.int_between(1, 4),
             vol.Optional(CONF_IP_ADDRESS): cv.string,
-            vol.Required(CONF_UUID): cv.string,
+            vol.Required(
+                CONF_UUID, default=registered or vol.UNDEFINED
+            ): cv.string,
         })
 
         return self.async_show_form(
@@ -372,6 +393,193 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders=description_placeholders
         )
 
+
+    # ------------------------------------------------------------------
+    # 스마트홈 2.0 새 기기 등록 (#26) / Smart Home 2.0 new device registration
+    # 공식 앱(com.mobiletalk.valley 1.5.4)의 "장치인증" 과 같아요: 단지를 고르고,
+    # 동/호로 등록하면 월패드에 6자리 번호가 떠요. 그 번호로 확인하면 UUID 가 생겨요.
+    # Same as the official app's "device auth": pick the complex, register with
+    # dong/ho, the wallpad shows a 6-digit code, verifying it activates the UUID.
+    # ------------------------------------------------------------------
+
+    async def _v2_auth_request(
+        self,
+        session,
+        method: str,
+        url: str,
+        uuid: str | None = None,
+        body: dict[str, Any] | None = None,
+    ) -> tuple[int, Any]:
+        """center.hdc-smart.com /v3/auth 호출 / Call a /v3/auth endpoint like the app."""
+        headers = {
+            "X-API-KEY": V2_API_KEY,
+            "Accept": "application/json",
+            "User-Agent": V2_USER_AGENT,
+        }
+        if uuid is not None:
+            headers["Authorization"] = uuid
+            headers["Content-Type"] = "application/json"
+        async with session.request(
+            method, url, headers=headers, json=body, timeout=10
+        ) as response:
+            try:
+                resp = await response.json(content_type=None)
+            except ValueError:
+                resp = None
+            return response.status, resp
+
+    @staticmethod
+    def _v2_error_detail(status: int, resp: Any) -> Any:
+        """서버 오류 내용 / What the server said went wrong.
+
+        앱(presentAlert)은 500 일 때 ``err.msg`` 를 보여줘요.
+        The app (presentAlert) shows ``err.msg`` on a 500.
+        """
+        if isinstance(resp, dict) and resp.get("err"):
+            return resp["err"]
+        return f"HTTP {status}"
+
+    async def async_step_center_v2_start(
+        self,
+        user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """새로 등록할지, 가진 UUID 를 쓸지 / Register a new device or use a UUID."""
+        return self.async_show_menu(
+            step_id="center_v2_start",
+            menu_options=["center_v2_register", "center_v2"],
+        )
+
+    async def async_step_center_v2_register(
+        self,
+        user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """단지와 동/호를 받아 등록을 시작해요 / Pick the complex and start registering."""
+        errors: dict[str, str] = {}
+        description_placeholders = {
+            "err": "", "report": "", "center_guide_url": CENTER_GUIDE_URL,
+        }
+        session = async_create_clientsession(self.hass)
+
+        complexes = getattr(self, "_v2_complexes", None)
+        if complexes is None:
+            try:
+                status, resp = await self._v2_auth_request(session, "GET", V2_VALLEY_URL)
+            except Exception as ex:  # noqa: BLE001
+                LOGGER.warning("V2 complex list failed: %s: %s", type(ex).__name__, ex)
+                status, resp = 0, None
+            complexes = [
+                c for c in (resp if status == 200 and isinstance(resp, list) else [])
+                if isinstance(c, dict) and c.get("code") and c.get("name")
+            ]
+            complexes.sort(key=lambda c: (c.get("location") or "", c["name"]))
+            # 목록을 못 받았으면 다음에 다시 받아요. / Retry the list next time if it failed.
+            if complexes:
+                self._v2_complexes = complexes
+
+        if user_input is not None:
+            site = str(user_input["site"]).strip()
+            # "101동", "1203호" 처럼 적어도 숫자만 보내요. / Accept "101동" / "1203호" too.
+            dong = str(user_input["dong"]).strip().removesuffix("동").strip()
+            ho = str(user_input["ho"]).strip().removesuffix("호").strip()
+            uuid = v2_new_uuid()
+            try:
+                status, resp = await self._v2_auth_request(
+                    session, "POST", V2_REGISTRATION_URL, uuid,
+                    {
+                        "type": "homedev",
+                        "site": site,
+                        "identifier": f"{dong}/{ho}",
+                        "alias": V2_DEVICE_ALIAS,
+                    },
+                )
+            except Exception as ex:  # noqa: BLE001
+                errors["base"] = "unknown_detail"
+                description_placeholders.update(
+                    await self._error_placeholders("center_v2_register", ex, user_input)
+                )
+            else:
+                # 앱처럼 2xx 면 성공이에요. / Any 2xx is success, as in the app.
+                if 200 <= status < 300 and isinstance(resp, dict) and resp.get("transaction"):
+                    LOGGER.info("V2 registration started for site %s", site)
+                    self._v2_reg = {"uuid": uuid, "transaction": resp["transaction"]}
+                    return await self.async_step_center_v2_verify()
+                LOGGER.error("V2 registration failed: %s %s", status, resp)
+                errors["base"] = "registration_failed"
+                description_placeholders.update(
+                    await self._login_error_placeholders(
+                        "center_v2_register", self._v2_error_detail(status, resp), user_input
+                    )
+                )
+
+        if complexes:
+            site_field = selector({
+                "select": {
+                    "options": [
+                        {
+                            "value": str(c["code"]),
+                            "label": f"{c['name']} ({c.get('address') or c.get('location') or ''})",
+                        }
+                        for c in complexes
+                    ],
+                    "mode": "dropdown",
+                }
+            })
+        else:
+            # 목록이 없으면 단지 코드를 직접 받아요. / No list: take the complex code by hand.
+            site_field = cv.string
+
+        return self.async_show_form(
+            step_id="center_v2_register",
+            data_schema=vol.Schema({
+                vol.Required("site"): site_field,
+                vol.Required("dong"): cv.string,
+                vol.Required("ho"): cv.string,
+            }),
+            errors=errors,
+            description_placeholders=description_placeholders,
+        )
+
+    async def async_step_center_v2_verify(
+        self,
+        user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """월패드의 6자리 번호로 확인해요 / Verify with the wallpad's 6-digit code."""
+        errors: dict[str, str] = {}
+        description_placeholders = {"err": "", "report": ""}
+        reg = self._v2_reg
+
+        if user_input is not None:
+            session = async_create_clientsession(self.hass)
+            try:
+                status, resp = await self._v2_auth_request(
+                    session, "POST", V2_VERIFY_URL, reg["uuid"],
+                    {
+                        "transaction": reg["transaction"],
+                        "password": str(user_input["code"]).strip(),
+                    },
+                )
+            except Exception as ex:  # noqa: BLE001
+                errors["base"] = "unknown_detail"
+                description_placeholders = await self._error_placeholders(
+                    "center_v2_verify", ex, user_input
+                )
+            else:
+                if 200 <= status < 300:
+                    LOGGER.info("V2 device registered")
+                    reg["verified_uuid"] = reg["uuid"]
+                    return await self.async_step_center_v2()
+                LOGGER.error("V2 verify failed: %s %s", status, resp)
+                errors["base"] = "verify_failed"
+                description_placeholders = await self._login_error_placeholders(
+                    "center_v2_verify", self._v2_error_detail(status, resp), user_input
+                )
+
+        return self.async_show_form(
+            step_id="center_v2_verify",
+            data_schema=vol.Schema({vol.Required("code"): cv.string}),
+            errors=errors,
+            description_placeholders=description_placeholders,
+        )
 
     # ------------------------------------------------------------------
     # iPark 스마트홈 앱 — new gateway type config flow

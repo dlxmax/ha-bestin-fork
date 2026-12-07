@@ -41,7 +41,19 @@ SMART_HOME_2 = "Smart Home 2.0"
 # 2026-11-17 the login returns 200 but the complex server refuses its token
 # with 401. The app sends X-API-KEY and the body "V2"; our old login sent
 # neither (#11, #12).
-V2_LOGIN_URL = "https://center.hdc-smart.com/v3/auth/login"
+V2_CENTER_URL = "https://center.hdc-smart.com"
+V2_LOGIN_URL = f"{V2_CENTER_URL}/v3/auth/login"
+
+# 새 기기(UUID) 등록. 공식 앱과 같은 순서예요: 단지 목록(valley) → 등록
+# (registration, 월패드에 6자리 번호가 떠요) → 확인(verify). 세 곳 모두 X-API-KEY 가
+# 있어야 해요. 2026-12 부터 valley 는 키 없이 401 이에요 (#26).
+# Registering a new device (UUID), in the official app's order: complex list
+# (valley), then registration (the wallpad shows a 6-digit code), then verify.
+# All three need X-API-KEY; since 2026-12 valley answers 401 without it (#26).
+V2_VALLEY_URL = f"{V2_CENTER_URL}/v3/auth/valley"
+V2_REGISTRATION_URL = f"{V2_CENTER_URL}/v3/auth/registration"
+V2_VERIFY_URL = f"{V2_CENTER_URL}/v3/auth/verify"
+V2_DEVICE_ALIAS = "Home Assistant"
 V2_LOGIN_BODY = "V2"
 V2_API_KEY = (
     "ZXlKaGJHY2lPaUpJVXpJMU5pSXNJblI1Y0NJNklrcFhWQ0o5LmV5SnpaV055WlhRaU9pSXhNak0w"

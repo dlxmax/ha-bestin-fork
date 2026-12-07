@@ -33,12 +33,13 @@
 
 ### Version 2.0
 
-| 필드 / Field | 설명 / Description |
-|---|---|
-| 사이트 주소 / Site URL | UUID를 등록할 때 인자로 써요. [center.hdc-smart.com/v3/auth/valley](https://center.hdc-smart.com/v3/auth/valley)에서 본인 아파트를 찾아 `code` / `url`을 기억해 두세요.<br>*Used as an argument when registering the UUID. Find your complex on [center.hdc-smart.com/v3/auth/valley](https://center.hdc-smart.com/v3/auth/valley) and note its `code` / `url`.* |
-| 엘리베이터 수 / Elevator number | 우리 세대가 쓰는 엘리베이터 수(1~4). 엘리베이터마다 층수·방향 센서와 'Elevator down' 스위치가 하나씩 생겨요. 둘 이상이면 'Elevator down 1', 'Elevator down 2'처럼 번호가 붙어요.<br>*How many elevators serve your home (1 to 4). Each one gets a floor sensor, a direction sensor and an "Elevator down" switch. With more than one, the switches are numbered: "Elevator down 1", "Elevator down 2".* |
-| IP 주소 (선택) / IP address (optional) | 엘리베이터를 쓸 때만 세대 월패드 IP 주소를 입력하세요. 비워 두면 엘리베이터 엔티티가 생기지 않아요.<br>*Only needed for the elevator: enter your wallpad's IP address. Leave it empty and no elevator entities are created.* |
-| UUID | 월패드에 등록된 고유 ID. 등록 방법은 아래 절차를 보세요.<br>*Wallpad's unique device ID — see the registration steps below.* |
+스마트홈 2.0은 월패드에 등록된 기기 UUID로 로그인해요. 버전에서 2.0을 고르면 두 가지 중 하나를 선택할 수 있어요.  
+*Smart Home 2.0 logs in with a device UUID registered with your wallpad. After picking 2.0, choose one of two options.*
+
+- **이 Home Assistant 새로 등록**: 처음 설정한다면 이걸 고르세요. 아래 절차대로 Home Assistant가 직접 등록해요.  
+  *__Register this Home Assistant (new)__: pick this when setting up for the first time. Home Assistant registers itself, as below.*
+- **UUID가 이미 있어요**: 예전에 등록한 UUID가 있다면 바로 입력하세요.  
+  *__I already have a UUID__: enter a UUID you registered before.*
 
 월패드 관리자 모드 진입:  
 *To enter wallpad admin mode:*
@@ -49,16 +50,18 @@
 설정 페이지: 5968 / Settings page: 5968
 ```
 
-UUID 등록 절차 / UUID registration:
+새로 등록하는 순서 / Registering a new device:
 
-1. 월패드에서 **모바일 기기 등록**을 누르세요. / *On the wallpad, tap **Register mobile device**.*
-2. [Google Colab](https://colab.research.google.com/drive/179PCxJUr2HU07SzkSt-z-JTqMbHT1Smv?hl=ko)에 접속하세요. / *Open the [Google Colab notebook](https://colab.research.google.com/drive/179PCxJUr2HU07SzkSt-z-JTqMbHT1Smv?hl=ko).*
-3. 좌측에 실행 버튼 3개가 보여요. / *You'll see three run buttons in the left margin.*
-4. 월패드의 등록 창이 활성화된 상태에서 첫 번째 버튼을 누르세요. (UUID는 고유 ID이므로 원하는 값으로 변경하세요.) / *With the wallpad's registration screen active, click the first button. (You can change the UUID to anything unique.)*
-5. 월패드에서 6자리 인증 번호가 출력되고, Colab 페이지에는 코드가 나와요. / *The wallpad shows a 6-digit auth code; Colab shows a transaction code.*
-6. 출력된 코드를 `transaction`에 입력하고, 월패드의 인증 번호를 `password`에 입력하세요. / *Paste the transaction code into `transaction` and the wallpad's auth number into `password`.*
-7. 두 번째 버튼을 누르세요. / *Click the second button.*
-8. 마지막으로 세 번째 버튼을 누르면 등록이 끝나요. / *Click the third button — registration is now complete.*
+1. 월패드에서 **모바일 기기 등록** 화면을 여세요. 관리자 모드에서만 열린다면 위 순서로 들어가세요. / *On the wallpad, open **Register mobile device**. If it is behind admin mode, enter it as shown above.*
+2. Home Assistant에서 단지를 목록에서 고르고 동과 호수를 입력한 뒤 제출하세요. / *In Home Assistant, pick your complex from the list, enter your dong and ho, then submit.*
+3. 월패드에 6자리 번호가 떠요. 그 번호를 Home Assistant에 입력하세요. / *The wallpad shows a 6-digit code. Enter it in Home Assistant.*
+4. UUID가 채워진 마지막 화면에서 아래 항목을 확인하고 제출하면 끝나요. / *The last screen opens with the UUID filled in. Check the fields below and submit.*
+
+| 필드 / Field | 설명 / Description |
+|---|---|
+| 엘리베이터 수 / Elevator number | 우리 세대가 쓰는 엘리베이터 수(1~4). 엘리베이터마다 층수·방향 센서와 'Elevator down' 스위치가 하나씩 생겨요. 둘 이상이면 'Elevator down 1', 'Elevator down 2'처럼 번호가 붙어요.<br>*How many elevators serve your home (1 to 4). Each one gets a floor sensor, a direction sensor and an "Elevator down" switch. With more than one, the switches are numbered: "Elevator down 1", "Elevator down 2".* |
+| IP 주소 (선택) / IP address (optional) | 엘리베이터를 쓸 때만 세대 월패드 IP 주소를 입력하세요. 비워 두면 엘리베이터 엔티티가 생기지 않아요.<br>*Only needed for the elevator: enter your wallpad's IP address. Leave it empty and no elevator entities are created.* |
+| UUID | 월패드에 등록된 기기 ID. 새로 등록했다면 이미 채워져 있어요.<br>*The device ID registered with your wallpad. Already filled in if you just registered.* |
 
 ### 엘리베이터 / Elevator
 
