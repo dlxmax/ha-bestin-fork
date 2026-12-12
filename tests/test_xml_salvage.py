@@ -92,7 +92,7 @@ def check(name, got, want):
 # the document as a whole doesn't close properly.
 MALFORMED = (
     '<?xml version="1.0" encoding="utf-8"?>\r\n'
-    '<imap ver = "1.0" address="10.13.10.4" sender ="1613동 1004호">\r\n'
+    '<imap ver = "1.0" address="10.13.10.4" sender ="101동 1203호">\r\n'
     '<service type = "reply" name="remote_access_temper" result="ok"/>\r\n'
     '<target name="internet" id="1">\r\n'
     '<status_map unit_cnt="5"/>\r\n'

@@ -56,7 +56,14 @@ from .const import (
     V2_USER_AGENT,
     V2_VALLEY_URL,
     V2_VERIFY_URL,
+    CONF_V2_ACCOUNT_ID,
+    CONF_V2_ACCOUNT_PASSWORD,
+    CONF_V2_ACCOUNT_URL,
+    CONF_CAR_POLL,
+    CAR_POLL_MODES,
+    DEFAULT_CAR_POLL,
 )
+from .v2_account import v2_account_base_url, v2_account_login
 from .iparkapp import fetch_directory
 from .report import (
     build_issue_url,
@@ -156,7 +163,8 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         """Handle a flow initialized by the user."""
         return self.async_show_menu(
             step_id="user",
-            menu_options=["local", "center", "iparkapp"],
+            # 대부분 스마트홈 연동을 써요. / Most people use the Smart Home integration.
+            menu_options=["center", "local", "iparkapp"],
         )
 
     async def async_step_local(
@@ -379,8 +387,6 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         # 방금 등록했다면 UUID 를 채워 둬요. / Prefill the UUID we just registered.
         registered = getattr(self, "_v2_reg", {}).get("verified_uuid")
         data_schema = vol.Schema({
-            vol.Required("elevator_number", default=1): ConfigFlow.int_between(1, 4),
-            vol.Optional(CONF_IP_ADDRESS): cv.string,
             vol.Required(
                 CONF_UUID, default=registered or vol.UNDEFINED
             ): cv.string,
@@ -443,10 +449,177 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         self,
         user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """새로 등록할지, 가진 UUID 를 쓸지 / Register a new device or use a UUID."""
+        """아이디 로그인, 새 등록, 가진 UUID 중에서 / ID login, register, or a UUID."""
         return self.async_show_menu(
             step_id="center_v2_start",
-            menu_options=["center_v2_register", "center_v2"],
+            menu_options=["center_v2_account", "center_v2_register", "center_v2"],
+        )
+
+    async def _v2_load_complexes(self, session) -> list[dict[str, Any]]:
+        """단지 목록(valley)을 한 번 받아 둬요 / Fetch the complex list once."""
+        complexes = getattr(self, "_v2_complexes", None)
+        if complexes is not None:
+            return complexes
+        try:
+            status, resp = await self._v2_auth_request(session, "GET", V2_VALLEY_URL)
+        except Exception as ex:  # noqa: BLE001
+            LOGGER.warning("V2 complex list failed: %s: %s", type(ex).__name__, ex)
+            status, resp = 0, None
+        complexes = [
+            c for c in (resp if status == 200 and isinstance(resp, list) else [])
+            if isinstance(c, dict) and c.get("code") and c.get("name")
+            # 앱도 시험용 단지는 숨겨요. / The app hides test complexes too.
+            and c.get("vendor") != "시험용" and c.get("location") != "테스트"
+        ]
+        # 지역 안에서는 이름순(가나다)이에요. / Name order (가나다) within a region.
+        complexes.sort(key=lambda c: c["name"])
+        # 목록을 못 받았으면 다음에 다시 받아요. / Retry the list next time if it failed.
+        if complexes:
+            self._v2_complexes = complexes
+        return complexes
+
+    async def _v2_region_or_none(self, next_step: str) -> ConfigFlowResult | None:
+        """지역을 아직 안 골랐으면 지역 화면을 보여요 / Ask for the region first.
+
+        앱처럼 지역 → 단지 순서로 골라요. 170개 가까운 단지를 한 목록에서
+        찾기 어려웠어요. 목록을 못 받으면 건너뛰어요.
+        Like the app, pick the region, then the complex. Finding one of
+        nearly 170 complexes in a single list was hard. Skipped when the
+        list can't be fetched.
+        """
+        if getattr(self, "_v2_region", None) is not None:
+            return None
+        complexes = await self._v2_load_complexes(async_create_clientsession(self.hass))
+        if not complexes:
+            return None
+        self._v2_next = next_step
+        return await self.async_step_center_v2_region()
+
+    async def async_step_center_v2_region(
+        self,
+        user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """지역 고르기 / Pick the region."""
+        complexes = self._v2_complexes
+        if user_input is not None:
+            self._v2_region = user_input["region"]
+            return await getattr(self, f"async_step_{self._v2_next}")()
+        counts: dict[str, int] = {}
+        for c in complexes:
+            region = c.get("location") or ""
+            counts[region] = counts.get(region, 0) + 1
+        return self.async_show_form(
+            step_id="center_v2_region",
+            data_schema=vol.Schema({
+                vol.Required("region"): selector({
+                    "select": {
+                        "options": [
+                            {"value": region, "label": f"{region or '?'} ({n})"}
+                            for region, n in sorted(counts.items())
+                        ],
+                        "mode": "dropdown",
+                    }
+                }),
+            }),
+        )
+
+    def _v2_site_selector(self) -> Any:
+        """고른 지역의 단지 목록 / Complexes in the chosen region."""
+        region = getattr(self, "_v2_region", None)
+        complexes = [
+            c for c in getattr(self, "_v2_complexes", None) or []
+            if region is None or (c.get("location") or "") == region
+        ]
+        if not complexes:
+            return None
+        return selector({
+            "select": {
+                "options": [
+                    {
+                        "value": str(c["code"]),
+                        "label": f"{c['name']} ({c.get('address') or c.get('location') or ''})",
+                    }
+                    for c in complexes
+                ],
+                "mode": "dropdown",
+            }
+        })
+
+    async def async_step_center_v2_account(
+        self,
+        user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """아이디/비밀번호로 로그인 / Log in with an ID and password (v2_account.py)."""
+        errors: dict[str, str] = {}
+        description_placeholders = {
+            "err": "", "report": "", "center_guide_url": CENTER_GUIDE_URL,
+        }
+        if user_input is None and (form := await self._v2_region_or_none("center_v2_account")):
+            return form
+
+        site_field = self._v2_site_selector()
+
+        if user_input is not None:
+            if site_field is not None:
+                code = str(user_input["site"])
+                base_url = next(
+                    (c.get("url") for c in self._v2_complexes if str(c["code"]) == code), None
+                )
+            else:
+                base_url = str(user_input["server"])
+            session = async_create_clientsession(self.hass)
+            resp, error = None, ("login_failed", "no server URL for this complex")
+            if base_url:
+                try:
+                    resp, error = await v2_account_login(
+                        session, base_url,
+                        user_input[CONF_USERNAME], user_input[CONF_PASSWORD],
+                    )
+                except Exception as ex:  # noqa: BLE001
+                    errors["base"] = "unknown_detail"
+                    description_placeholders.update(
+                        await self._error_placeholders("center_v2_account", ex, user_input)
+                    )
+            if not errors and error:
+                LOGGER.error("V2 ID login failed: %s", error[1])
+                errors["base"] = error[0]
+                description_placeholders.update(
+                    await self._login_error_placeholders(
+                        "center_v2_account", error[1], user_input
+                    )
+                )
+            elif not errors:
+                site = resp.get("site") or ""
+                identifier = resp.get("identifier") or ""
+                await self.async_set_unique_id(
+                    f"v2account:{site}:{identifier}:{user_input[CONF_USERNAME].strip()}"
+                )
+                self._abort_if_unique_id_configured()
+                data = {
+                    CONF_V2_ACCOUNT_URL: v2_account_base_url(base_url),
+                    CONF_V2_ACCOUNT_ID: user_input[CONF_USERNAME].strip(),
+                    CONF_V2_ACCOUNT_PASSWORD: user_input[CONF_PASSWORD].strip(),
+                    CONF_SESSION: resp,
+                }
+                title = " ".join(p for p in (resp.get("site_name"), identifier) if p)
+                return self.async_create_entry(title=title or "Smart Home 2.0", data=data)
+
+        schema: dict[Any, Any] = {}
+        if site_field is not None:
+            schema[vol.Required("site")] = site_field
+        else:
+            # 목록이 없으면 단지 서버 주소를 받아요. / No list: take the server address.
+            schema[vol.Required("server")] = cv.string
+        schema[vol.Required(CONF_USERNAME)] = cv.string
+        schema[vol.Required(CONF_PASSWORD)] = cv.string
+        # 엘리베이터와 공동현관은 단지 기능을 읽어서 알아서 만들어요 (center.py
+        # fetch_site_features). Elevator and lobby doors are found from the
+        # complex's features (center.py fetch_site_features).
+        return self.async_show_form(
+            step_id="center_v2_account",
+            data_schema=vol.Schema(schema),
+            errors=errors,
+            description_placeholders=description_placeholders,
         )
 
     async def async_step_center_v2_register(
@@ -458,23 +631,9 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         description_placeholders = {
             "err": "", "report": "", "center_guide_url": CENTER_GUIDE_URL,
         }
+        if user_input is None and (form := await self._v2_region_or_none("center_v2_register")):
+            return form
         session = async_create_clientsession(self.hass)
-
-        complexes = getattr(self, "_v2_complexes", None)
-        if complexes is None:
-            try:
-                status, resp = await self._v2_auth_request(session, "GET", V2_VALLEY_URL)
-            except Exception as ex:  # noqa: BLE001
-                LOGGER.warning("V2 complex list failed: %s: %s", type(ex).__name__, ex)
-                status, resp = 0, None
-            complexes = [
-                c for c in (resp if status == 200 and isinstance(resp, list) else [])
-                if isinstance(c, dict) and c.get("code") and c.get("name")
-            ]
-            complexes.sort(key=lambda c: (c.get("location") or "", c["name"]))
-            # 목록을 못 받았으면 다음에 다시 받아요. / Retry the list next time if it failed.
-            if complexes:
-                self._v2_complexes = complexes
 
         if user_input is not None:
             site = str(user_input["site"]).strip()
@@ -511,20 +670,8 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
                     )
                 )
 
-        if complexes:
-            site_field = selector({
-                "select": {
-                    "options": [
-                        {
-                            "value": str(c["code"]),
-                            "label": f"{c['name']} ({c.get('address') or c.get('location') or ''})",
-                        }
-                        for c in complexes
-                    ],
-                    "mode": "dropdown",
-                }
-            })
-        else:
+        site_field = self._v2_site_selector()
+        if site_field is None:
             # 목록이 없으면 단지 코드를 직접 받아요. / No list: take the complex code by hand.
             site_field = cv.string
 
@@ -824,23 +971,7 @@ class OptionsFlowHandler(OptionsFlow):
             # 사용자가 칸을 비웠을 때 매핑이 실제로 지워집니다.
             # v1.4.16: optional per-room temperature sensor. suggested_value
             # (not default) so clearing the field really removes the mapping.
-            for room in self._iparkapp_rooms():
-                key = room_temp_sensor_key(room)
-                fields[
-                    vol.Optional(
-                        key,
-                        description={"suggested_value": self.entry.options.get(key)},
-                    )
-                ] = selector(
-                    {
-                        "entity": {
-                            "filter": {
-                                "domain": "sensor",
-                                "device_class": "temperature",
-                            }
-                        }
-                    }
-                )
+            self._add_room_sensor_fields(fields)
             return vol.Schema(fields)
         if CONF_SESSION not in self.entry.data:
             return vol.Schema({
@@ -853,12 +984,65 @@ class OptionsFlowHandler(OptionsFlow):
                     default=self.entry.options.get("packet_viewer", DEFAULT_PACKET_VIEWER)
                 ): cv.boolean,
             })
-        return vol.Schema({
+        fields = {
             vol.Required(
                 CONF_SCAN_INTERVAL,
                 default=self.entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
             ): cv.positive_int,
-        })
+        }
+        if self._is_v2():
+            # 차량 입출차 읽기: 끄기, 정기 조회와 함께, 2분마다 (자동화용).
+            # Car entry reads: off, with the regular update, every 2 minutes.
+            fields[vol.Required(
+                CONF_CAR_POLL,
+                default=self.entry.options.get(CONF_CAR_POLL, DEFAULT_CAR_POLL),
+            )] = selector({
+                "select": {
+                    "options": list(CAR_POLL_MODES),
+                    "translation_key": CONF_CAR_POLL,
+                    "mode": "dropdown",
+                }
+            })
+        if self._has_room_sensors():
+            self._add_room_sensor_fields(fields)
+        return vol.Schema(fields)
+
+    def _is_v2(self) -> bool:
+        """스마트홈 2.0 (클라우드) 항목 / A Smart Home 2.0 cloud entry."""
+        return CONF_SESSION in self.entry.data and CONF_USERNAME not in self.entry.data
+
+    def _has_room_sensors(self) -> bool:
+        """방 온도 센서를 고를 수 있는 연결 / Routes that take room sensors.
+
+        iPark 앱과 스마트홈 2.0 이에요 (1.0 은 아니에요).
+        The iPark app route and Smart Home 2.0 (not 1.0).
+        """
+        return CONF_IPARKAPP_SITE in self.entry.data or (
+            CONF_SESSION in self.entry.data and CONF_USERNAME not in self.entry.data
+        )
+
+    def _add_room_sensor_fields(self, fields: dict[Any, Any]) -> None:
+        # v1.4.16: 객실별 실내 온도 센서 (선택). suggested_value 를 써야
+        # 사용자가 칸을 비웠을 때 매핑이 실제로 지워집니다.
+        # v1.4.16: optional per-room temperature sensor. suggested_value
+        # (not default) so clearing the field really removes the mapping.
+        for room in self._iparkapp_rooms():
+            key = room_temp_sensor_key(room)
+            fields[
+                vol.Optional(
+                    key,
+                    description={"suggested_value": self.entry.options.get(key)},
+                )
+            ] = selector(
+                {
+                    "entity": {
+                        "filter": {
+                            "domain": "sensor",
+                            "device_class": "temperature",
+                        }
+                    }
+                }
+            )
 
     def _iparkapp_thermostats(self) -> dict[int, str]:
         """방 번호별 온도조절기 이름: Room number to thermostat name.
@@ -872,7 +1056,11 @@ class OptionsFlowHandler(OptionsFlow):
         registry = er.async_get(self.hass)
         rooms: dict[int, str] = {}
         for room in ROOM_PROBE_RANGE:
-            device = devices.get(f"bestin_temper_{room}")
+            # iPark 앱은 temper, 2.0 은 thermostat 이에요.
+            # The iPark app route says temper, 2.0 says thermostat.
+            device = devices.get(f"bestin_temper_{room}") or devices.get(
+                f"bestin_thermostat_{room}"
+            )
             if device is None:
                 continue
             entity_id = registry.async_get_entity_id(
@@ -910,7 +1098,7 @@ class OptionsFlowHandler(OptionsFlow):
             return self.async_create_entry(title="", data=user_input)
 
         rooms = ""
-        if CONF_IPARKAPP_SITE in self.entry.data:
+        if self._has_room_sensors():
             rooms = "\n".join(
                 f"- {room}: {name}"
                 for room, name in self._iparkapp_thermostats().items()

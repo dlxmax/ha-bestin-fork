@@ -1,45 +1,58 @@
 # IPARK 스마트홈 연동 가이드 / IPARK Smart Home Integration Guide
 
-이 가이드는 기존 두 가지 방식(1.0 / 2.0)의 설정 방법을 안내해요. 단지 중앙 서버를 통해 동작하는 새 'iPark 스마트홈 앱' 옵션은 [iPark 스마트홈 앱 가이드](./iparkapp.md)를 참고하세요.  
-*This guide covers the two existing methods (v1.0 and v2.0). For the new "iPark Smarthome App" option that talks to the apartment complex's central server, see the [iPark Smarthome App guide](./iparkapp.md).*
+대부분의 세대는 이 방식을 써요. 공식 앱처럼 단지 서버를 통해 통신해요. 설정에서 **IPARK 스마트홈 연동**을 고르고 버전을 선택하세요. 'iPark 스마트홈 앱 (예전)'은 예전 iPark 앱 서버를 아직 쓰는 단지만 해당돼요. [iPark 스마트홈 앱 가이드](./iparkapp.md)를 참고하세요.  
+*Most homes use this option. It talks to the complex's server, like the official app. In setup, pick __IPARK Smart Home Integration__, then the version. "iPark Smarthome App (old)" is only for complexes still on the old iPark app server; see the [iPark Smarthome App guide](./iparkapp.md).*
 
 ## Step 1: 버전 식별 / Identify your version
 
-**월패드로 구분 / By wallpad model**
-
-서버 버전을 골라야 해요. 보통은 월패드 버전을 따라가요. 세대에서 월패드를 바꿨거나 게이트웨이를 변경했다면, 지금 설치된 월패드 버전을 기준으로 하면 돼요.  
-*You'll need to choose the server version. Normally it matches your wallpad version. If your household swapped the wallpad or changed the gateway, go by whatever wallpad is currently installed.*
-
 **앱으로 구분 / By app**
 
-대중적으로 사용하는 앱을 예시로 [해당 앱은 2.0](https://apps.apple.com/kr/app/%EC%95%84%EC%9D%B4%ED%8C%8C%ED%81%AC-%EC%8A%A4%EB%A7%88%ED%8A%B8%ED%99%882-0/id1435034391)처럼 앱 이름으로 구분할 수 있어요. 1.0은 따로 버전이 붙지 않아요 (`IPARK 스마트홈` 등).  
-*You can also tell by which app you use — names like ["IPARK 스마트홈 2.0"](https://apps.apple.com/kr/app/%EC%95%84%EC%9D%B4%ED%8C%8C%ED%81%AC-%EC%8A%A4%EB%A7%88%ED%8A%B8%ED%99%882-0/id1435034391) signal v2.0; v1.0 apps just say `IPARK 스마트홈` with no version suffix.*
+지금 쓰는 앱 이름을 보세요. [아이파크 스마트홈 2.0](https://apps.apple.com/kr/app/%EC%95%84%EC%9D%B4%ED%8C%8C%ED%81%AC-%EC%8A%A4%EB%A7%88%ED%8A%B8%ED%99%882-0/id1435034391)을 쓰면 2.0이에요. 1.0 앱은 버전 없이 `IPARK 스마트홈` 같은 이름이에요.  
+*Look at the app you use. If it's [iPark Smart Home 2.0](https://apps.apple.com/kr/app/%EC%95%84%EC%9D%B4%ED%8C%8C%ED%81%AC-%EC%8A%A4%EB%A7%88%ED%8A%B8%ED%99%882-0/id1435034391), pick 2.0. Version 1.0 apps have no version in the name, such as `IPARK 스마트홈`.*
 
-그다음 찾은 버전을 항목에서 고르세요. 3.0은 지원하지 않아요(REST API 레퍼런스가 없어요).  
-*Pick the version you identified. Version 3.0 is not supported (no REST API reference is available).*
+HDC는 예전 단지 서버를 하나씩 2.0으로 옮기고 있어요. 예전 앱이 갑자기 안 되거나 2.0으로 가입하라는 공지를 받았다면 2.0을 고르세요. 예전 아이디와 비밀번호가 그대로 되는 단지도 있어요.  
+*HDC is moving complexes from their old servers to 2.0. If the old app suddenly stopped working, or you got a notice to sign up for 2.0, pick 2.0. Some complexes accept your old ID and password as is.*
+
+**월패드로 구분 / By wallpad model**
+
+보통 서버 버전은 월패드 버전을 따라가요. 월패드나 게이트웨이를 바꿨다면 지금 설치된 월패드를 기준으로 하세요. 3.0은 지원하지 않아요(REST API 레퍼런스가 없어요).  
+*The server version normally matches your wallpad. If the wallpad or gateway was replaced, go by the one installed now. Version 3.0 is not supported (no REST API reference is available).*
 
 ## Step 2: 버전별 설정 / Per-version configuration
 
-### Version 1.0
-
-| 필드 / Field | 설명 / Description |
-|---|---|
-| IP 주소 / IP address | 단지 서버 IP 주소. [i-parklife.com](http://www.i-parklife.com/)에서 본인 아파트를 찾고, 아파트 이름을 클릭하면 서버 원격 주소로 넘어가요. 그 IP를 입력하세요.<br>*Apartment server IP. Visit [i-parklife.com](http://www.i-parklife.com/), find your complex, click its name to be redirected to the remote server, then enter that IP here.* |
-| 사용자 이름 / Username | 원격 주소 로그인 아이디(또는 스마트홈 앱 계정).<br>*Login ID for the remote server (same as the smart-home app account).* |
-| 비밀번호 / Password | 위 계정의 비밀번호.<br>*Password for that account.* |
-
-> 💡 IP 입력이 번거로우시면, 단지 이름을 드롭다운에서 바로 선택할 수 있는 신규 [iPark 스마트홈 앱 옵션](./iparkapp.md)도 시도해 보세요.  
-> *Tip: if entering IPs by hand is annoying, try the new [iPark Smarthome App option](./iparkapp.md) that picks the complex from a dropdown.*
-
 ### Version 2.0
 
-스마트홈 2.0은 월패드에 등록된 기기 UUID로 로그인해요. 버전에서 2.0을 고르면 두 가지 중 하나를 선택할 수 있어요.  
-*Smart Home 2.0 logs in with a device UUID registered with your wallpad. After picking 2.0, choose one of two options.*
+2.0을 고르면 세 가지 방식이 나와요. 위에서부터 차례로 시도해 보세요.  
+*Picking 2.0 offers three ways in. Try them from the top.*
 
-- **이 Home Assistant 새로 등록**: 처음 설정한다면 이걸 고르세요. 아래 절차대로 Home Assistant가 직접 등록해요.  
-  *__Register this Home Assistant (new)__: pick this when setting up for the first time. Home Assistant registers itself, as below.*
+- **아이디/비밀번호로 로그인**: 아이파크 스마트홈 2.0 앱의 아이디와 비밀번호로 로그인해요. 월패드에 모바일 기기 등록 메뉴가 없어도 돼요.  
+  *__Log in with ID and password__: log in with your iPark Smart Home 2.0 app ID and password. Works even if your wallpad has no mobile device registration menu.*
+- **이 Home Assistant 새로 등록**: 계정이 없고 월패드에 **모바일 기기 등록** 메뉴가 있다면 이걸 고르세요. 월패드 앞에서 진행해요.  
+  *__Register this Home Assistant (new)__: pick this if you have no account and your wallpad has a __Register mobile device__ menu. Do it at the wallpad.*
 - **UUID가 이미 있어요**: 예전에 등록한 UUID가 있다면 바로 입력하세요.  
   *__I already have a UUID__: enter a UUID you registered before.*
+
+단지는 지역을 먼저 고르고, 그 지역의 단지 목록에서 골라요. 공식 앱과 같은 순서예요.  
+*Complexes are picked by region first, then from that region's list, the same as in the official app.*
+
+#### 아이디/비밀번호로 로그인 / Logging in with an ID and password
+
+1. 지역과 단지를 고르세요. / *Pick your region and complex.*
+2. 앱 아이디와 비밀번호를 입력하세요. 먼저 예전 앱 계정으로 해 보세요. / *Enter your app ID and password. Try your old app account first.*
+3. 끝이에요. UUID, 월패드 IP, 엘리베이터 수는 묻지 않아요. / *That's it. No UUID, wallpad IP or elevator count is needed.*
+
+계정이 없다면 아이파크 스마트홈 2.0 앱에서 회원가입하세요. 관리자나 관리사무소가 승인해야 쓸 수 있고, 승인은 하루 이상 걸릴 수 있어요.  
+*No account? Sign up in the iPark Smart Home 2.0 app. It works once the admin or management office approves it, which can take a day or more.*
+
+로그인은 60분마다 만료돼서 Home Assistant가 50분마다 다시 로그인해요. 비밀번호는 항상 https로 보내요.  
+*Logins expire after 60 minutes, so Home Assistant logs in again every 50 minutes. The password always goes over https.*
+
+#### 새로 등록 / Registering a new device
+
+1. 월패드에서 **모바일 기기 등록** 화면을 여세요. 관리자 모드에서만 열린다면 아래 순서로 들어가세요. / *On the wallpad, open __Register mobile device__. If it is behind admin mode, enter it as shown below.*
+2. Home Assistant에서 지역과 단지를 고르고 동과 호수를 입력한 뒤 제출하세요. / *In Home Assistant, pick your region and complex, enter your dong and ho, then submit.*
+3. 월패드에 6자리 번호가 떠요. 그 번호를 Home Assistant에 입력하세요. / *The wallpad shows a 6-digit code. Enter it in Home Assistant.*
+4. UUID가 채워진 마지막 화면에서 아래 항목을 확인하고 제출하면 끝나요. / *The last screen opens with the UUID filled in. Check the fields below and submit.*
 
 월패드 관리자 모드 진입:  
 *To enter wallpad admin mode:*
@@ -50,23 +63,96 @@
 설정 페이지: 5968 / Settings page: 5968
 ```
 
-새로 등록하는 순서 / Registering a new device:
-
-1. 월패드에서 **모바일 기기 등록** 화면을 여세요. 관리자 모드에서만 열린다면 위 순서로 들어가세요. / *On the wallpad, open **Register mobile device**. If it is behind admin mode, enter it as shown above.*
-2. Home Assistant에서 단지를 목록에서 고르고 동과 호수를 입력한 뒤 제출하세요. / *In Home Assistant, pick your complex from the list, enter your dong and ho, then submit.*
-3. 월패드에 6자리 번호가 떠요. 그 번호를 Home Assistant에 입력하세요. / *The wallpad shows a 6-digit code. Enter it in Home Assistant.*
-4. UUID가 채워진 마지막 화면에서 아래 항목을 확인하고 제출하면 끝나요. / *The last screen opens with the UUID filled in. Check the fields below and submit.*
-
 | 필드 / Field | 설명 / Description |
 |---|---|
-| 엘리베이터 수 / Elevator number | 우리 세대가 쓰는 엘리베이터 수(1~4). 엘리베이터마다 층수·방향 센서와 'Elevator down' 스위치가 하나씩 생겨요. 둘 이상이면 'Elevator down 1', 'Elevator down 2'처럼 번호가 붙어요.<br>*How many elevators serve your home (1 to 4). Each one gets a floor sensor, a direction sensor and an "Elevator down" switch. With more than one, the switches are numbered: "Elevator down 1", "Elevator down 2".* |
-| IP 주소 (선택) / IP address (optional) | 엘리베이터를 쓸 때만 세대 월패드 IP 주소를 입력하세요. 비워 두면 엘리베이터 엔티티가 생기지 않아요.<br>*Only needed for the elevator: enter your wallpad's IP address. Leave it empty and no elevator entities are created.* |
 | UUID | 월패드에 등록된 기기 ID. 새로 등록했다면 이미 채워져 있어요.<br>*The device ID registered with your wallpad. Already filled in if you just registered.* |
+
+### 무엇이 생기나요 / What you get
+
+단지 서버가 알려 주는 기기가 자동으로 생겨요. 조명, 난방(방마다 하나), 환기, 도어락, 외출 모드, 가스 밸브 등이에요. 서버가 읽지 못하는 기기는 공식 앱에서도 안 보이거나 오류가 나요.  
+*Devices come from what the complex's server reports: lights, heating (one per room), ventilation, doorlock, away mode, gas valve and so on. A device the server can't read fails in the official app too.*
 
 ### 엘리베이터 / Elevator
 
-'Elevator down' 스위치와 'Elevator up' 스위치로 엘리베이터를 불러요. 공식 앱의 '하향 호출', '상향 호출'과 같아요. 'Elevator down' 스위치는 엘리베이터마다 하나씩 있지만, 어느 것을 켜도 같은 호출을 보내요.  
-*Call the elevator with the "Elevator down" and "Elevator up" switches, the same as "call down" and "call up" in the official app. There is one "Elevator down" switch per elevator, but each one sends the same call.*
+단지가 엘리베이터 호출을 지원하면 'Elevator down'과 'Elevator up' 버튼이 생겨요. 공식 앱의 '하향 호출', '상향 호출'과 같아요. 지원하지 않는 단지에는 생기지 않아요.  
+*If your complex supports elevator calls, you get "Elevator down" and "Elevator up" buttons, the same as "call down" and "call up" in the official app. Complexes without it get none.*
 
-층수·방향 센서는 서버가 엘리베이터 위치를 보내 줄 때만 동작해요. 일부 단지(hdc-smart.com 서버)는 보내 주지 않아서 센서가 '사용할 수 없음'으로 나와요. 공식 앱도 층수와 방향은 보여 주지 않아요. 호출은 그대로 돼요.  
-*The floor and direction sensors only work when the server sends the elevator's position. Some complexes (hdc-smart.com servers) don't, so the sensors show as unavailable. The official app doesn't show floor or direction either. Calling still works.*
+층수와 방향 센서는 없어요. 서버에서 엘리베이터 위치를 알려 주지 않고, 공식 앱에도 층수와 방향은 나오지 않기 때문이에요.  
+*There are no floor or direction sensors: the server doesn't give the elevator's position, and the official app doesn't show floor or direction either.*
+
+### 공동현관 / Lobby doors
+
+단지가 공동현관 문열기를 지원하면 문마다 버튼이 하나씩 생겨요. 이름은 로비폰에 보이는 이름 그대로예요(예: '101동 지하1층 21번'). 누르면 그 문이 한 번 열려요.  
+*If your complex supports opening lobby doors, each door gets a button, named as its lobby phone shows it (for example "101동 지하1층 21번"). Pressing it opens that door once.*
+
+### 도어락 / Door lock
+
+1.0에서는 도어락이 상태만 보여 주는 센서예요. 2.0에서는 잠금(lock) 엔티티이기 때문에 잠금 상태를 보여 주고, 잠그기를 누르면 공식 앱과 같은 명령을 보내요. 공식 앱처럼 원격으로 열 수는 없어서 열기를 누르면 오류가 나요.  
+*On 1.0 the door lock is a status sensor. On 2.0 it is a lock entity: it shows whether the door is locked, and Lock sends the official app's command. As in the app it can't be opened remotely, so Unlock shows an error.*
+
+### 외출 모드 / Away mode
+
+2.0에서는 외출 모드(외출방범)가 경보 패널(alarm_control_panel) 엔티티예요. 해제, 외출방범, 재택방범 상태를 보여 줘요. 공식 앱처럼 외출 설정만 할 수 있고, 해제는 월패드에서 해야 해요. HA에서 해제를 누르면 오류가 나요. 외출 설정은 해제 상태일 때만 명령을 보내요.  
+*On 2.0 away mode (외출방범) is an alarm panel entity. It shows Disarmed, Armed away (외출방범) or Armed home (재택방범). As in the official app it can only be armed away; disarming is done at the wallpad, so Disarm in HA shows an error. Arm away sends the command only while it's disarmed.*
+
+### 난방 / Heating
+
+방마다 온도조절기가 있어요. 난방 중인 방은 5분마다, 꺼진 방은 30분마다 읽어요. HA에서 바꾼 방은 5분 뒤에 다시 읽어요. 월패드에서 켠 방은 다음 읽기(최대 30분 뒤)에 반영돼요.  
+*Each room has a thermostat. A heating room is read every 5 minutes, a room that's off every 30 minutes. A room changed from HA is read again 5 minutes later. A room turned on at the wallpad shows up on its next read, at most 30 minutes later.*
+
+**설정 > 기기 및 서비스 > BESTIN > ⚙ > 설정 변경**에서 방마다 HA 온도 센서를 고르면 온도조절기가 그 센서 값을 보여 줘요. 2.0 서버로는 월패드 온도가 정수로 내려서 오고, 실제보다 높게 읽힐 때가 많아요. 월패드 값은 `wallpad_temperature` 속성에 남아요.  
+*In __Settings > Devices & services > BESTIN > ⚙ > Change settings__, pick an HA temperature sensor for a room and its thermostat shows that sensor. Through the 2.0 server the wallpad's temperature arrives rounded down to whole degrees and often reads high. The wallpad's reading stays available as the `wallpad_temperature` attribute.*
+
+프리셋(Comfort, Eco, Sleep, Away, Vacation, Frost, Boost)을 고르면 iPark 스마트홈 앱 방식과 같은 슬로우 듀티 사이클이 그 방을 10~30분 주기로 켰다 껐다 하면서 온도를 맞춰요. 방 온도 센서를 골랐으면 그 센서 값으로 제어해요. 방을 끄면 프리셋도 풀려요. None은 22도로 켜기만 해요.  
+*Pick a preset (Comfort, Eco, Sleep, Away, Vacation, Frost, Boost) and the same slow duty cycle as on the iPark Smarthome App route turns that room on and off in 10 to 30 minute cycles to hold the temperature. With a room sensor picked, it controls on that sensor. Turning the room off ends the preset. None just turns the room on at 22°.*
+
+### 에너지 / Energy
+
+단지에서 에너지 사용량을 제공하면 전기, 수도, 가스, 온수, 난방마다 센서가 두 개씩 생겨요. 이번 달 우리 집 사용량과 평균값이에요. 전기는 같은 평형 평균(앱의 "동일평균", `neighbor avg`)이고, 나머지는 단지 평균(`complex avg`)이에요. 서버가 같은 평형 평균을 정수로만 보내서, 값이 작은 수도, 가스, 온수, 난방은 0이나 1처럼 거칠게 나오거든요. 공식 앱의 에너지 화면과 동일한 값이며, 매시 10분에 갱신돼요(단지 서버가 매시 7분쯤 값을 올려요). 우리 집 사용량은 HA 에너지 대시보드에 추가할 수 있어요.  
+*If your complex provides energy usage, you get two sensors each for electricity, water, gas, hot water and heating: this month's usage for your home and an average. Electricity shows the average of same-size homes (the app's "동일평균", `neighbor avg`); the rest show the complex average (`complex avg`). The server sends the same-size average only as whole numbers, which is too coarse for the small water, gas, hot water and heating figures. The figures match the official app's energy screen and refresh at 10 past each hour (the complex server posts new values about 7 past). Your home's usage can be added to the HA Energy dashboard.*
+
+### 차량 입출차 / Car entries
+
+단지 주차장에 우리 집 차량이나 방문 차량이 들어오거나 나가면 'Car' 이벤트 엔티티가 기록마다 이벤트를 하나씩 보내요. 이벤트 종류는 공식 앱과 같은 entered(입차), exited(출차), parked(주차)이고, 차량 번호(plate), 위치(location), 시각(time) 정보가 함께 와요. 단지에서 기록하는 종류의 이벤트만 전달되는데, 입차만 기록하는 단지도 있어요.  
+*When a resident's or a visitor's car enters or leaves the complex's car park, the "Car" event entity fires one event per record. The event types follow the official app: entered (입차), exited (출차) and parked (주차), with the plate, location and time. Only what the complex records arrives; some complexes record entries only.*
+
+기록마다 활동(로그북)에도 차량 번호, 위치, 서버 기록 시각이 남아요. 처음 설정하면 공식 앱에 보이는 최근 기록이 모두 채워지고, HA가 꺼져 있던 동안의 기록도 다시 켜면 채워져요. HA는 이벤트 시각을 읽어 온 시각으로 표시하니, 실제 시각은 time 정보를 확인하세요.  
+*Each record also shows in Activity (the logbook) with the plate, location and the server's record time. On first setup, the recent records the official app shows are filled in, and records made while HA was off are filled in when it starts again. HA stamps an event with the moment it was read, so use time for when it actually happened.*
+
+옵션의 **차량 입출차** 항목에서 읽어올 방식을 골라요. 기본값은 정기 조회와 함께 읽는 방식이라 이벤트가 스캔 간격(기본 30분)만큼 늦게 반영될 수 있어요. 차량이 들어올 때 조명을 켜는 자동화처럼 바로 반응해야 한다면 '2분마다'를 고르세요. 기능을 쓰지 않는다면 '끄기'를 고르거나 엔티티를 비활성화하세요. 그러면 서버에 따로 요청을 보내지 않아요.  
+*Pick how it's read under **Car entries** in the options. The default reads with the regular update, so an event can arrive up to one scan interval (30 min by default) late. For automations that must react right away, such as turning on lights when the car arrives, pick every 2 minutes. If you don't use it, pick off or disable the entity, and the server isn't asked at all.*
+
+채워진 예전 기록에서도 이벤트가 발생하므로, 자동화에서는 time을 이용해 최근 기록인지 확인하세요. 아래 예시는 5분 이내의 기록에만 반응하니, 먼저 **설정 > 기기 및 서비스 > BESTIN > ⚙ > 설정 변경**에서 **차량 입출차**를 **2분마다**로 바꿔 주세요.  
+*Filled-in older records fire events too, so in automations check time to make sure the record is recent. The example below only reacts to records from the last 5 minutes, so first set **Car entries** to **Every 2 minutes** under **Settings > Devices & services > BESTIN > ⚙ > Change settings**.*
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.bestin_car
+conditions:
+  - condition: template
+    value_template: >
+      {% set t = as_datetime(trigger.to_state.attributes.time, none) %}
+      {{ trigger.to_state.attributes.event_type == 'entered'
+         and trigger.to_state.attributes.plate == '12가3456'
+         and t is not none and now() - t < timedelta(minutes=5) }}
+```
+
+차량 번호는 로그와 문제 신고에 남지 않아요.  
+*Plates never appear in the log or in problem reports.*
+
+차량이 들어왔을 때 해가 졌고 켜진 조명이 없으면 조명을 모두 켜는 Blueprint도 있어요. 우리 집 차량 번호에만 반응하게 설정할 수 있고, 서버 시각 기준으로 오래된 기록은 무시해요.  
+*A blueprint turns on all lights when a car enters after sunset and no lights are on. It can react to your own plates only, and ignores old records by the server's time.*
+
+[![Open in HA / HA에서 열기](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdlxmax%2Fha-bestin-fork%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fbestin%2Fcar_arrival_lights.yaml)
+
+### Version 1.0
+
+| 필드 / Field | 설명 / Description |
+|---|---|
+| IP 주소 / IP address | 단지 서버 IP 주소. [i-parklife.com](http://www.i-parklife.com/)에서 본인 아파트를 찾고, 아파트 이름을 클릭하면 서버 원격 주소로 넘어가요. 그 IP를 입력하세요.<br>*Apartment server IP. Visit [i-parklife.com](http://www.i-parklife.com/), find your complex, click its name to be redirected to the remote server, then enter that IP here.* |
+| 사용자 이름 / Username | 원격 주소 로그인 아이디(또는 스마트홈 앱 계정).<br>*Login ID for the remote server (same as the smart-home app account).* |
+| 비밀번호 / Password | 위 계정의 비밀번호.<br>*Password for that account.* |
+
+> 💡 IP 입력이 번거로우면 단지 이름을 목록에서 고르는 [iPark 스마트홈 앱 (예전)](./iparkapp.md)도 있어요. 예전 iPark 앱 서버를 아직 쓰는 단지에서만 돼요.  
+> *Tip: if entering the IP by hand is a bother, [iPark Smarthome App (old)](./iparkapp.md) picks the complex from a list. It only works for complexes still on the old iPark app server.*

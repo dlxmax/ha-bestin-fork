@@ -31,10 +31,10 @@ CONF_IPARKAPP_PASSWORD = "iparkapp_password"
 # matching the upstream directory schema (with normalised key names):
 #
 #   {
-#     "sitecode":   "0051",            # SITECODE
-#     "sitename":   "남양주 별내",     # SITENAME (human-readable)
+#     "sitecode":   "0001",            # SITECODE
+#     "sitename":   "서울 예시",       # SITENAME (human-readable)
 #     "ip":         "203.0.113.10",  # NETW_ADDR
-#     "weather":    "4136031000",      # SITEWEATHER (passed to login)
+#     "weather":    "1100000000",      # SITEWEATHER (passed to login)
 #     "lat":        "127.1187887",     # LAT field as-returned by directory
 #     "lng":        "37.6629579",      # LNG field as-returned by directory
 #   }

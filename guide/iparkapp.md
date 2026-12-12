@@ -1,5 +1,8 @@
 # iPark 스마트홈 앱 연동 가이드 / iPark Smarthome App Integration Guide
 
+> 이 옵션은 예전 iPark 앱 서버를 아직 쓰는 단지용이에요. HDC는 이런 서버를 스마트홈 2.0으로 옮기거나 닫고 있어요. 단지가 2.0으로 옮겼다면 [IPARK 스마트홈 연동 가이드](./center.md)의 2.0을 보세요.  
+> *This option is for complexes still on the old iPark app server. HDC is moving these servers to Smart Home 2.0 or shutting them down. If your complex has moved to 2.0, see version 2.0 in the [IPARK Smart Home integration guide](./center.md).*
+
 이 옵션은 안드로이드 [iPark 스마트홈 앱](https://play.google.com/store/apps/details?id=com.mobiletalk.iparkhomenet)과 같은 방식으로 단지의 중앙 PHP 서버(예: `203.0.113.10`)와 직접 통신해요. 월패드 펌웨어가 RS-485 연결을 거부하거나, 클라우드(`center.hdc-smart.com`)가 동작하지 않는 구형 단지에서 가장 잘 맞아요.  
 *This option talks directly to the apartment complex's central PHP server (e.g. `203.0.113.10`) using the same protocol as the official Android [iPark Smarthome app](https://play.google.com/store/apps/details?id=com.mobiletalk.iparkhomenet). It works best for older complexes whose wallpads do not accept RS-485 from third-party adapters and where the official cloud (`center.hdc-smart.com`) does not respond.*
 
@@ -14,7 +17,7 @@
    *Every request must carry `X-Requested-With: XMLHttpRequest`. Without it the server short-circuits with a stub `result="timeout"` — that is exactly why the website's controls silently dropped every command.*
 
 이 두 차이를 그대로 반영한 것이 'iPark 스마트홈 앱' 옵션이에요.  
-*This new "iPark Smarthome App" option mirrors both differences faithfully, which is what makes it work in homes where the website-based methods don't.*
+*The "iPark Smarthome App (old)" option mirrors both differences faithfully, which is what makes it work in homes where the website-based methods don't.*
 
 ## 언제 이 옵션을 선택해야 하나요? / When should I pick this option?
 
@@ -37,8 +40,8 @@
 i-parklife.com 디렉터리에서 60여 개 단지를 자동으로 가져와요.  
 *The integration auto-fetches the ~60 complexes registered with i-parklife.com.*
 
-- 드롭다운에서 단지 이름을 고르세요(예: `남양주 별내`).  
-  *Pick your complex from the dropdown (e.g. `남양주 별내`).*
+- 드롭다운에서 단지 이름을 고르세요(예: `서울 예시`).  
+  *Pick your complex from the dropdown (e.g. `서울 예시`).*
 - 목록에 없거나 디렉터리 조회가 실패하면 **직접 입력 / Enter manually** 항목을 골라 IP 주소를 직접 입력할 수 있어요.  
   *If your complex isn't listed or the directory fetch fails, choose **Enter manually** and supply the server IP yourself.*
 

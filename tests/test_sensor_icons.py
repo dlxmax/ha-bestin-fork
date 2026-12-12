@@ -29,6 +29,10 @@ class _Platform(enum.Enum):
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    BUTTON = "button"
+    EVENT = "event"
+    LOCK = "lock"
+    ALARM_CONTROL_PANEL = "alarm_control_panel"
 
 
 class _Placeholder(str):

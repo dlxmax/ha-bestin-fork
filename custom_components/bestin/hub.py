@@ -27,6 +27,10 @@ from .const import (
     NEW_LIGHT,
     NEW_SENSOR,
     NEW_SWITCH,
+    NEW_BUTTON,
+    NEW_EVENT,
+    NEW_LOCK,
+    NEW_ALARM,
 )
 from .center import BestinCenterAPI
 from .notify import async_clear_unavailable, async_notify_gateway_offline
@@ -535,6 +539,10 @@ class BestinHub:
             NEW_LIGHT: "bestin_new_light",
             NEW_SENSOR: "bestin_new_sensor",
             NEW_SWITCH: "bestin_new_switch",
+            NEW_BUTTON: "bestin_new_button",
+            NEW_EVENT: "bestin_new_event",
+            NEW_LOCK: "bestin_new_lock",
+            NEW_ALARM: "bestin_new_alarm_control_panel",
         }
         return f"{new_device[device_type]}_{self.hub_id}"
 

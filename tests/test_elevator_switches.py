@@ -1,16 +1,17 @@
-"""Offline test for issue #8: elevator down and up switches, and the floor and
-direction sensors when the server refuses the status stream.
+"""Offline test for issue #8: elevator down and up buttons.
 
-  1. Center v2 registers the per-car down switches with the same unique ids
-     as before, plus one "Elevator up" switch.
-  2. The down switches send "down"; the up switch sends "up" (the official
-     app, com.mobiletalk.valley 1.5.4, calls /v2/api/elevator/{up|down}).
-  3. The down switches are named "Elevator down", numbered when there is more
-     than one elevator (#2); the new one is "Elevator up".
-  4. Floor and direction sensors are unavailable only while the server
-     refuses the stream; other sensors are unaffected.
+The calls were switches up to v1.4.36. They are buttons now: each press is
+one call, and a switch that stays "off" after being turned on was confusing.
+The unique ids are unchanged.
 
-Loads the real const.py, center.py, device.py, switch.py and sensor.py with
+  1. Center v2 registers one "Elevator down" and one "Elevator up" button,
+     with the same unique ids as the old switches.
+  2. Down sends "down", up sends "up" (the official app,
+     com.mobiletalk.valley 1.5.4, calls /v2/api/elevator/{up|down}).
+  3. No floor or direction sensors: they came only from the admin stream,
+     which answers 401 even to a 2.0 account, and were removed after v1.4.36.
+
+Loads the real const.py, center.py, device.py, button.py and sensor.py with
 stubbed Home Assistant modules. Run with: python3 tests/test_elevator_switches.py
 """
 
@@ -35,6 +36,10 @@ class _Platform(enum.Enum):
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    BUTTON = "button"
+    EVENT = "event"
+    LOCK = "lock"
+    ALARM_CONTROL_PANEL = "alarm_control_panel"
 
 
 class _Placeholder(str):
@@ -104,6 +109,7 @@ _module("homeassistant.helpers.entity", Entity=_Entity)
 _module("homeassistant.helpers.device_registry", DeviceInfo=_DeviceInfo)
 _module("homeassistant.components.sensor", SensorEntity=_Entity, DOMAIN="sensor")
 _module("homeassistant.components.switch", SwitchEntity=_Entity, DOMAIN="switch")
+_module("homeassistant.components.button", ButtonEntity=_Entity, DOMAIN="button")
 
 pkg = types.ModuleType("bst")
 pkg.__path__ = [REPO]
@@ -125,6 +131,7 @@ _load("until")
 center = _load("center")
 _load("device")
 switch = _load("switch")
+button = _load("button")
 sensor = _load("sensor")
 
 failures = []
@@ -138,21 +145,18 @@ def check(name, got, want):
 
 
 # --- registration, as _v2_device_status does it ------------------------------
-api = object.__new__(center.BestinCenterAPI)
-api.version = const.SMART_HOME_2
-api.hub_id = "hub"
-api.devices = {}
-api.entity_groups = {}
-api.add_device_callback = lambda signal, device: None
-api.elevator_sse_refused = False
-api.elevator_number = 2
-for car in ("1", "2"):
-    api._elevator_registration(car)
-api.set_device("elevator", 1, "up", False)
+# The real constructor, so a new attribute in __init__ can't break this test.
+api = center.BestinCenterAPI(
+    types.SimpleNamespace(), types.SimpleNamespace(data={}, options={}), {}, "hub",
+    const.SMART_HOME_2, lambda signal, device: None,
+)
+api.site_categories = {"elevator"}
+api._register_elevator_buttons()
 
-switches = {k: v for k, v in api.devices.items() if v.domain == "switch"}
+switches = {k: v for k, v in api.devices.items() if v.domain == "button"}
 check("switch ids", sorted(switches),
-      ["bestin_elevator_1_1", "bestin_elevator_1_2", "bestin_elevator_1_up"])
+      ["bestin_elevator_1_1", "bestin_elevator_1_up"])
+check("no floor or direction sensors", sorted(api.devices), sorted(switches))
 check("down switch unique id unchanged", switches["bestin_elevator_1_1"].unique_id,
       "bestin_elevator_1_1")
 check("up switch unique id", switches["bestin_elevator_1_up"].unique_id,
@@ -170,51 +174,39 @@ async def fake_call(direction="down"):
 api.elevator_call_request = fake_call
 for dev_id in sorted(switches):
     asyncio.run(api.enqueue_command(dev_id, None, switch="on"))
-check("switch directions", sent, ["down", "down", "up"])
+check("switch directions", sent, ["down", "up"])
 
 # --- names and icons -----------------------------------------------------------
 hub = types.SimpleNamespace(
     api=api,
     available=True,
-    entity_groups={"switch": set(), "sensor": set()},
+    entity_groups={"switch": set(), "sensor": set(), "button": set()},
     hub_id="hub",
 )
 for dev_id, name, icon in (
-    ("bestin_elevator_1_1", "Elevator down 1", "mdi:elevator-down"),
-    ("bestin_elevator_1_2", "Elevator down 2", "mdi:elevator-down"),
+    ("bestin_elevator_1_1", "Elevator down", "mdi:elevator-down"),
     ("bestin_elevator_1_up", "Elevator up", "mdi:elevator-up"),
 ):
-    entity = switch.BestinSwitch(switches[dev_id], hub)
-    check(f"{dev_id} name (2 elevators)", entity._attr_name, name)
+    entity = button.BestinButton(switches[dev_id], hub)
+    check(f"{dev_id} name", entity._attr_name, name)
     check(f"{dev_id} icon", entity._attr_icon, icon)
 
-# One elevator: no number, it is the only down switch.
-api.elevator_number = 1
-check("single elevator name",
-      switch.BestinSwitch(switches["bestin_elevator_1_1"], hub)._attr_name, "Elevator down")
-check("up switch has no number",
-      switch.BestinSwitch(switches["bestin_elevator_1_up"], hub)._attr_name, "Elevator up")
-api.elevator_number = 2
+# --- pressing a button makes one call -----------------------------------------
+sent.clear()
+asyncio.run(button.BestinButton(switches["bestin_elevator_1_up"], hub).async_press())
+check("pressing Elevator up calls up once", sent, ["up"])
 
-# --- floor/direction availability follows the stream --------------------------
-floor = sensor.BestinSensor(api.devices["bestin_elevator_1_floor_1"], hub)
-direction = sensor.BestinSensor(api.devices["bestin_elevator_1_direction_2"], hub)
-check("floor available while the stream works", floor.available, True)
-api.elevator_sse_refused = True
-check("floor unavailable while refused", floor.available, False)
-check("direction unavailable while refused", direction.available, False)
-other = types.SimpleNamespace(
-    info=types.SimpleNamespace(
-        device_type="energy:mineelec", device_id="bestin_energy_1_mine_elec",
-        name="x", room="1", state=1,
-    ),
-    unique_id="bestin_energy_1_mine_elec",
-)
-check("other sensors unaffected", sensor.BestinSensor(other, hub).available, True)
-api.elevator_sse_refused = False
-check("floor back when accepted", floor.available, True)
-hub.available = False
-check("hub down still wins", floor.available, False)
+# --- registration follows the site, or an old setup's wallpad IP -------------
+for label, ip, cats, want in (
+    ("site without elevator", None, set(), []),
+    ("site not read yet", None, None, []),
+    ("old setup with a wallpad IP", "10.0.0.2", set(), ["bestin_elevator_1_1", "bestin_elevator_1_up"]),
+):
+    api.devices = {}
+    api.register_elevator = ip
+    api.site_categories = cats
+    api._register_elevator_buttons()
+    check(label, sorted(api.devices), want)
 
 print()
 print("FAILURES:", failures if failures else "none")

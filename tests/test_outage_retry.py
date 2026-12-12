@@ -353,6 +353,25 @@ check("auth failure also yields ConfigEntryNotReady",
 check("  ...with the auth-specific notification",
       [n[0] for n in notifications], ["auth_failed"])
 
+# A token refresh changes entry.data only: no reload. Changed options reload.
+reloads = []
+
+
+async def _reload(entry_id):
+    reloads.append(entry_id)
+
+_rhub = types.SimpleNamespace(loaded_options={"scan_interval": 30})
+_rentry = types.SimpleNamespace(entry_id="e1", options={"scan_interval": 30})
+_rhass = types.SimpleNamespace(
+    data={entry_mod.DOMAIN: {"e1": _rhub}},
+    config_entries=types.SimpleNamespace(async_reload=_reload),
+)
+asyncio.run(entry_mod._async_update_listener(_rhass, _rentry))
+check("data-only update (token refresh) does not reload", reloads, [])
+_rentry.options = {"scan_interval": 15}
+asyncio.run(entry_mod._async_update_listener(_rhass, _rentry))
+check("changed options reload", reloads, ["e1"])
+
 print()
 print("FAILURES:", failures if failures else "none")
 sys.exit(1 if failures else 0)

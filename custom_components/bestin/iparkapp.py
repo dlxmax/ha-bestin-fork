@@ -1545,7 +1545,6 @@ class BestinIparkAppAPI:
 
         if cls.key == "ventil":
             raw = (unit_status or "").strip().lower()
-            speed_strs = {"low", "mid", "middle", "high"}
             if raw == "middle":
                 raw = "mid"
             is_off = raw in ("off", "")
@@ -1703,7 +1702,13 @@ class BestinIparkAppAPI:
                         if room_state is not None
                         else 22.0
                     )
-                self._optimistic_temper_state(room_id, **{ATTR_HVAC_MODE: HVACMode.OFF})
+                fields: dict[str, Any] = {ATTR_HVAC_MODE: HVACMode.OFF}
+                # OFF 는 프리셋도 끝내요. 안 그러면 다음 tick 이 다시 켜요.
+                # OFF also ends the preset; otherwise the next tick turns it back on.
+                if self.duty_cycle.is_active_for(room_id):
+                    self.duty_cycle.set_preset(room_id, PRESET_NONE)
+                    fields["preset_mode"] = PRESET_NONE
+                self._optimistic_temper_state(room_id, **fields)
                 ok = await self.send_temper_raw_command(room_id, f"off/{target:g}")
                 self._check_accepted(ok, temper_id, before, "temper")
                 return

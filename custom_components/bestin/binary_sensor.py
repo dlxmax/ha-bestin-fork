@@ -1,11 +1,12 @@
 """BESTIN 바이너리 센서 플랫폼 — Binary sensor platform for BESTIN.
 
-iPark 앱 게이트웨이의 도어락과 외출 모드처럼 상태만 노출되는 장치를 위한
-플랫폼입니다. RS-485 와 클라우드의 도어락은 ``switch`` 입니다.
+iPark 앱과 클라우드 1.0 의 도어락, iPark 앱의 외출 모드처럼 상태만 보여 주는
+장치를 위한 플랫폼이에요. RS-485 도어락은 ``switch``, 2.0 은 ``lock`` 과
+``alarm_control_panel`` 이에요.
 
-Used for read-only state devices on the iPark app gateway: the door lock, which
-that app has no control endpoint for, and away mode. On RS-485 and cloud the door
-lock is a ``switch``.
+Used for read-only state devices: the door lock on the iPark app and cloud 1.0,
+and away mode on the iPark app. The RS-485 door lock is a ``switch``; 2.0 uses
+``lock`` and ``alarm_control_panel``.
 """
 
 from __future__ import annotations
@@ -85,10 +86,10 @@ class BestinBinarySensor(BestinDevice, BinarySensorEntity):
             # HA convention: True = unlocked, False = locked. Our wallpad
             # reports ``True`` when unlocked, so the mapping is direct.
             self._attr_device_class = BinarySensorDeviceClass.LOCK
-        # 외출(away) 모드 — iparkapp 게이트웨이 전용. True = 외출(무장),
+        # 외출(away) 모드 — iparkapp. True = 외출(무장),
         # False = 재실(해제). 딱 맞는 device_class 가 없어 미설정 상태로 두면
         # HA 가 일반 on/off 바이너리 센서로 렌더링합니다.
-        # Away mode is iparkapp-only. True = armed (unoccupied), False =
+        # Away mode, iparkapp. True = armed (unoccupied), False =
         # disarmed (normal). No HA device_class fits, so leaving it unset
         # renders a generic on/off binary sensor.
 

@@ -500,8 +500,10 @@ class DutyCycleController:
                 continue
             if state.last_sent_phase is False and elapsed < profile.min_off_s:
                 continue
-            await self._apply(state, should_be_on, now)
+            # 적용 전에 넣어요: 상태 콜백과 로그가 새 값을 보도록.
+            # Set before applying, so the state callback and log see it.
             state.target_duty_pct = duty
+            await self._apply(state, should_be_on, now)
 
     @staticmethod
     def _compute_duty(state: RoomDutyCycleState, profile: PresetProfile) -> float:

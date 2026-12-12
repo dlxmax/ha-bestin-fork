@@ -194,6 +194,8 @@ SUGGESTED_PRECISION = {
     for scope in ("mine", "avg")
     for kind in ("elec", "gas", "water", "hwater", "heat")
 }
+# 2.0 서버는 난방을 소수 둘째 자리로 줘요 (한 달에 0.14 처럼 작아요).
+# The 2.0 server reports heating to two decimals (monthly totals like 0.14).
 
 
 def _lookup_key(device_info) -> str:
@@ -256,16 +258,6 @@ class BestinSensor(BestinDevice, SensorEntity):
         super().__init__(device, hub)
         self._key = _lookup_key(self._device_info)
         self._attr_icon = DEVICE_ICON.get(self._key)
-
-    @property
-    def available(self) -> bool:
-        """층수·방향 센서는 서버가 상태 스트림을 거부하면 사용 불가예요 (#8).
-        Elevator floor/direction are unavailable when the server refuses the
-        status stream (#8)."""
-        if self._device_info.device_type in ("elevator:floor", "elevator:direction") \
-                and getattr(self.hub.api, "elevator_sse_refused", False):
-            return False
-        return super().available
 
     @property
     def _no_reading(self) -> bool:
@@ -333,4 +325,9 @@ class BestinSensor(BestinDevice, SensorEntity):
         """Number of decimals HA should show by default."""
         if self._no_reading:
             return None
-        return SUGGESTED_PRECISION.get(self._key)
+        precision = SUGGESTED_PRECISION.get(self._key)
+        if precision and self._key.endswith("heat") and getattr(self.hub.api, "site_energy", 0):
+            # 2.0 난방은 소수 둘째 자리예요. iPark 앱 방식은 그대로 한 자리예요.
+            # 2.0 heating has two decimals; the iPark app route keeps one.
+            return 2
+        return precision

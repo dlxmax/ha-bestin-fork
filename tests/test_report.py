@@ -107,7 +107,7 @@ PASSWORD = "S3cret#pw!"
 SERVER_IP = "203.0.113.10"
 ENTRY_DATA = {
     "iparkapp_site": {
-        "sitecode": "0051",
+        "sitecode": "0001",
         "sitename": "위례2차아이파크",
         "ip": SERVER_IP,
         "lat": "127.1",
@@ -122,11 +122,11 @@ SECRETS = report.collect_secrets(
 )
 
 DENY = (
-    '<imap ver="1.0" address="10.13.10.4" sender="1613동 1004호">'
+    '<imap ver="1.0" address="10.13.10.4" sender="101동 1203호">'
     '<service type="reply" name="remote_access_light" result="deny"/></imap>'
 )
 OK_LIGHTS = (
-    '<imap ver="1.0" address="10.13.10.4" sender="1613동 1004호">'
+    '<imap ver="1.0" address="10.13.10.4" sender="101동 1203호">'
     '<service type="reply" name="remote_access_livinglight" result="ok">'
     '<status_map dev_num="1" unit_cnt="2"/>'
     '<status_info unit_num="switch1" unit_status="off"/>'
@@ -186,14 +186,53 @@ check("event log is capped", len(api.diagnostics_snapshot()["events"]), 300)
 clean = report.scrub_obj({"gateway": snap, "entry": ENTRY_DATA}, SECRETS)
 text = json.dumps(clean, ensure_ascii=False)
 check("snapshot is JSON-safe", isinstance(text, str), True)
-for secret in (USER, PASSWORD, SERVER_IP, "10.13.10.4", "1613동", "1004호", "127.1"):
+for secret in (USER, PASSWORD, SERVER_IP, "10.13.10.4", "101동", "1203호", "127.1"):
     check(f"diagnostics hide {secret!r}", secret in text, False)
-check("site code kept", "0051" in text, True)
+check("site code kept", "0001" in text, True)
 check("site name kept", "위례2차아이파크" in text, True)
+
+# A building number alone (lobby door names, their entity ids) is hidden too.
+check("building number in a lobby name hidden",
+      report.scrub_text("101동 지상1층 20번, button.bestin_lobby_101dong_jisang1"),
+      "***동 지상1층 20번, button.bestin_lobby_***dong_jisang1")
+
+# Diagnostics keep the complex name but hide the dong/ho in a 2.0 title.
+for _name in ("homeassistant.components.diagnostics", "homeassistant.helpers.entity_registry",
+              "homeassistant.loader"):
+    _fake(_name)
+_dspec = importlib.util.spec_from_file_location("bst.diagnostics", f"{REPO}/diagnostics.py")
+diagnostics = importlib.util.module_from_spec(_dspec)
+sys.modules["bst.diagnostics"] = diagnostics
+_dspec.loader.exec_module(diagnostics)
+diagnostics.CONF_SESSION = "session"
+diagnostics.DOMAIN = "bestin"
+V2_ENTRY = types.SimpleNamespace(
+    data={"session": {"site": "31990001", "site_name": "예시1차", "identifier": "101/1203",
+                      "access-token": "TOKEN-abc"},
+          "v2_account_id": USER, "v2_account_password": PASSWORD},
+    unique_id=f"v2account:31990001:101/1203:{USER}",
+    title="예시1차 101/1203",
+)
+_hass = types.SimpleNamespace(config_entries=types.SimpleNamespace(async_entries=lambda d: [V2_ENTRY]))
+v2_secrets = diagnostics._secrets(_hass)
+v2_text = report.scrub_text(f"entry 예시1차 101/1203 site 31990001 user {USER} token TOKEN-abc", v2_secrets)
+check("v2 title keeps the complex, hides dong/ho", v2_text,
+      "entry 예시1차 **REDACTED** site 31990001 user **REDACTED** token **REDACTED**")
+check("v2 site field", diagnostics._site(V2_ENTRY), ("31990001", "예시1차"))
+# A short complex code inside a token must not split the token into readable pieces.
+SHORT_ENTRY = types.SimpleNamespace(
+    data={"session": {"site": "12", "site_name": "단지", "access-token": "ab12cd12efgh"}},
+    unique_id="x", title="단지 101/1203",
+)
+short_secrets = diagnostics._secrets(types.SimpleNamespace(
+    config_entries=types.SimpleNamespace(async_entries=lambda d: [SHORT_ENTRY])))
+check("token holding a short code stays whole", "ab12cd12efgh" in short_secrets, True)
+check("  ...and the title still keeps the complex",
+      report.scrub_text("entry 단지 101/1203", short_secrets), "entry 단지 **REDACTED**")
 
 # --- summary and link ---------------------------------------------------------
 diag = {
-    "integration": {"version": "1.4.23", "ha_version": "2026.11.1", "gateway": "iparkapp", "site": "0051 위례2차아이파크"},
+    "integration": {"version": "1.4.23", "ha_version": "2026.11.1", "gateway": "iparkapp", "site": "0001 예시2차아이파크"},
     "entities": {"sensor": {"total": 10, "unavailable": 0}},
     "gateway": clean["gateway"],
     "log": [{"time": "2026-11-10T10:00:00", "level": "WARNING", "message": report.scrub_text(f"Request failed http://{SERVER_IP}/x login_pwd={PASSWORD}", SECRETS)}],
@@ -372,6 +411,40 @@ check(
     {"t": _utc.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")},
 )
 check("naive datetime unchanged", report.scrub_obj({"t": _utc.replace(tzinfo=None)}, []), {"t": "2026-11-10T06:34:12"})
+
+# A car record's plate must not reach the diagnostics device dump, whatever its format.
+diagnostics.async_redact_data = lambda data, keys: {
+    k: ("**REDACTED**" if k in keys else v) for k, v in data.items()}
+_car_hub = types.SimpleNamespace(api=types.SimpleNamespace(devices={
+    "bestin_car_1": types.SimpleNamespace(domain="event", info=types.SimpleNamespace(
+        device_type="car", room="1",
+        state={"id": 9, "event": "entered", "plate": "임시12345", "location": "정문"}))}))
+_car_row = diagnostics._devices(_car_hub)[0]["state"]
+check("diagnostics device dump hides the plate", "임시12345" in _car_row, False)
+check("  ...and keeps the event", "entered" in _car_row, True)
+
+# The center line names the complex features, the car read mode and backed-off reads.
+_center = "\n\n".join(report.build_summary_blocks({"integration": {}, "gateway": {
+    "kind": "center", "version": "2.0", "features": [{"name": "light", "quantity": 2}],
+    "site_features": ["elevator", "onepass"], "cars": {"poll": "fast", "last_id": 5, "queued": 0},
+    "thermostat": {"step": 1.0, "ignored_rows": ["6"]},
+    "reads_backed_off": ["cars"]}}))
+check("center line shows site, thermostat step, cars and backoff",
+      "site: elevator, onepass; thermostat step: 1; cars: fast; backed off: cars" in _center, True)
+
+# 1.0: the per-device table and failed replies, and no 2.0 car line.
+_v1 = "\n\n".join(report.build_summary_blocks({"integration": {}, "gateway": {
+    "kind": "center", "version": "Smart Home 1.0", "features": [],
+    "status": {
+        "light:1": {"result": "ok", "rows": 2, "ever_ok": True, "fail_streak": 0, "at": "2026-12-12T10:00:00"},
+        "light:2": {"result": "ok", "rows": 2, "ever_ok": True, "fail_streak": 0, "at": "2026-12-12T10:00:01"},
+        "gas:1": {"result": "no status", "rows": 0, "ever_ok": False, "fail_streak": 3, "at": "2026-12-12T10:00:02"},
+    },
+    "last_bad_reply": {"gas:1": "<imap result='fail'/>"}}}))
+check("1.0 table groups rooms", "| light:1-2 | ok | 2 | yes |  | 10:00:01 |" in _v1, True)
+check("1.0 table shows the failing device", "| gas:1 | no status | 0 | no | 3 | 10:00:02 |" in _v1, True)
+check("1.0 failed reply sample", "gas:1: <imap result='fail'/>" in _v1, True)
+check("1.0 has no car line", "cars:" in _v1, False)
 
 if failures:
     print("\nFAILURES:", failures)

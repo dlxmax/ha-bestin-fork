@@ -19,9 +19,7 @@ center.hdc-smart.com. Run with: uv run --with aiohttp python tests/test_v2_login
 
 import asyncio
 import importlib.util
-import logging
 import os
-import re
 import sys
 import types
 

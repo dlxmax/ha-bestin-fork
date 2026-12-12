@@ -669,7 +669,7 @@ class BestinController:
             light_state = bool(packet[6] & (0x01 << i))
             dc_value = int.from_bytes(packet[12:14], 'big') / 10.0
             state_general["light"][str(i)] = light_state
-            state_general["light"][f"dcvalue"] = dc_value
+            state_general["light"]["dcvalue"] = dc_value
 
         for i in range(iterations[1]): 
             idx = 14 + 2 * i
@@ -827,7 +827,11 @@ class BestinController:
             return
         queue["command_packet"] = command_packet
 
-        LOGGER.info(
+        # 다시 보내기는 debug 로만 남겨요. 응답 없는 명령 하나가 최근 로그를
+        # 다 채우지 않게요. 성공과 실패 줄에 시도 횟수가 나와요.
+        # Resends log at debug only, so one unanswered command doesn't fill the
+        # recent log; the success and failure lines give the attempt count.
+        (LOGGER.info if queue["send_retry"] == 1 else LOGGER.debug)(
             "Sending '%s' to '%s' (Packet: %s, Attempts: %d)",
             queue["value"], queue["device_type"], queue["command_packet"].hex(), queue["send_retry"]
         )
@@ -994,7 +998,9 @@ class BestinController:
             await self.queue.delete(queue)
         elif send_retry > max_retry:
             LOGGER.warning(
-                "%s: Failed after %d attempts", queue["device_type"], max_retry
+                "%s: Failed after %d attempts, no ACK (room %s, value %r, packet %s)",
+                queue["device_type"], max_retry, queue["room_id"], queue["value"],
+                queue["command_packet"].hex() if queue["command_packet"] else None,
             )
             await self.queue.delete(queue)
 

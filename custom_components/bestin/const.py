@@ -7,13 +7,17 @@ from homeassistant.const import Platform
 
 DOMAIN = "bestin"
 NAME = "BESTIN"
-VERSION = "1.4.36"
+VERSION = "1.5.0"
 
 PLATFORMS: list[Platform] = [
+    Platform.ALARM_CONTROL_PANEL,
     Platform.BINARY_SENSOR,
+    Platform.BUTTON,
     Platform.CLIMATE,
+    Platform.EVENT,
     Platform.FAN,
     Platform.LIGHT,
+    Platform.LOCK,
     Platform.SENSOR,
     Platform.SWITCH,
 ]
@@ -30,6 +34,20 @@ DEFAULT_MAX_SEND_RETRY = 10
 DEFAULT_PACKET_VIEWER = False
 
 DEFAULT_SCAN_INTERVAL = 30
+# 읽기에 실패하면 이만큼 뒤에 한 번 더 읽어요 (단지 서버).
+# A failed read is retried once after this long (complex server).
+FEATURE_STATUS_RETRY_SECONDS = 60
+# 토큰 갱신이 두 번 이상 실패하면 이 간격으로 다시 해요.
+# After the first retry, a failed token refresh is tried again this often.
+SESSION_REFRESH_RETRY_SECONDS = 300
+# 한 번도 읽힌 적 없는 읽기가 이만큼 연달아 실패하면 한 시간에 한 번만 읽어요
+# (iPark 앱 방식의 ABSENT_CLASS 와 같아요). 한 번이라도 읽힌 적 있으면 줄이지
+# 않아요.
+# A read that has never worked and fails this many times in a row drops to
+# once an hour (like ABSENT_CLASS on the iPark app route). A read that has
+# worked before is never slowed down.
+READ_BACKOFF_THRESHOLD = 5
+READ_BACKOFF_SECONDS = 3600
 
 SMART_HOME_1 = "Smart Home 1.0"
 SMART_HOME_2 = "Smart Home 2.0"
@@ -57,6 +75,64 @@ V2_VALLEY_URL = f"{V2_CENTER_URL}/v3/auth/valley"
 V2_REGISTRATION_URL = f"{V2_CENTER_URL}/v3/auth/registration"
 V2_VERIFY_URL = f"{V2_CENTER_URL}/v3/auth/verify"
 V2_DEVICE_ALIAS = "Home Assistant"
+
+# 아이디/비밀번호 로그인 (앱의 "v20plus", v2_account.py). 토큰은 60분짜리라
+# 만료 전에 새로 받아요.
+# ID and password login (the app's "v20plus", v2_account.py). Tokens last
+# 60 minutes, so renew before they expire.
+V2_ACCOUNT_TOKEN_PATH = "/v2/api/token"
+V2_ACCOUNT_REFRESH_MINUTES = 50
+CONF_V2_ACCOUNT_URL = "v2_account_url"
+CONF_V2_ACCOUNT_ID = "v2_account_id"
+CONF_V2_ACCOUNT_PASSWORD = "v2_account_password"
+
+# 단지가 쓰는 부가 기능 (refs/site 의 additional). 공식 앱은 "elevator" 가 있으면
+# 엘리베이터 호출을, "onepass" 가 있으면 공동현관 문열기를 보여줘요.
+# Extra features the complex offers (refs/site "additional"). The official
+# app shows elevator calls for "elevator" and lobby doors for "onepass".
+V2_SITE_PATH = "/v2/api/refs/site"
+V2_LOBBY_DOORS_PATH = "/v2/api/onepass/doors"
+V2_LOBBY_APP_NAME = "스마트홈2.0"
+
+# 차량 입출차 기록 (공식 앱의 입출차 조회). 최신 기록부터 와요. car_mode 는 앱의
+# 표와 같아요: 1 입차, 2 출차, 3 주차.
+# Car entry records (the official app's car history), newest first. car_mode
+# follows the app's table: 1 entered, 2 exited, 3 parked.
+V2_CARS_PATH = "/v2/api/cars"
+V2_CAR_EVENTS: dict[str, str] = {"1": "entered", "2": "exited", "3": "parked"}
+# 기록마다 내는 버스 이벤트. 로그북은 이것으로 차량 번호와 서버 시각을 보여 줘요.
+# The bus event per record; the logbook uses it to show the plate and server time.
+EVENT_BESTIN_CAR = "bestin_car"
+# 옵션: 끄기, 정기 조회와 함께 (기본), 2분마다 (자동화용).
+# Option: off, with the regular update (default), every 2 minutes (automations).
+CONF_CAR_POLL = "car_poll"
+CAR_POLL_OFF = "off"
+CAR_POLL_REGULAR = "regular"
+CAR_POLL_FAST = "fast"
+CAR_POLL_MODES: tuple[str, ...] = (CAR_POLL_OFF, CAR_POLL_REGULAR, CAR_POLL_FAST)
+DEFAULT_CAR_POLL = CAR_POLL_REGULAR
+CAR_FAST_POLL_SECONDS = 120
+# 한 번에 읽는 기록 수. 2분마다면 적게, 정기 조회면 그 사이 기록을 다 받게.
+# Records per read: few every 2 minutes, enough to cover a regular interval.
+CAR_FAST_LIMIT = 5
+CAR_REGULAR_LIMIT = 20
+
+# 에너지 사용량 (공식 앱의 에너지 화면). 이번 달 행 하나만 읽어요. 번호는 앱의
+# 순서예요: 01 전기, 02 수도, 03 가스, 04 온수, 05 난방 (06 탄소는 안 써요).
+# refs/site 의 site_energy 가 단지에서 쓰는 개수예요 (앱처럼 앞에서부터).
+# Energy usage (the official app's energy screen); only the newest month
+# is read. Numbers follow the app: 01 electricity, 02 water, 03 gas,
+# 04 hot water, 05 heating (06, carbon, is not used). refs/site
+# "site_energy" is how many the complex has, counted from the front as
+# the app does.
+V2_ENERGY_PATH = "/v2/api/meter/monthly/energies?skip=0&limit=1"
+V2_ENERGY_KINDS: tuple[str, ...] = ("elec", "water", "gas", "hwater", "heat")
+# 같은 평형 평균은 서버가 정수로만 줘요 (단지 평균은 소수 셋째 자리까지).
+# 값이 작은 수도·가스·온수·난방은 단지 평균을 쓰고 전기만 같은 평형 평균이에요.
+# The server sends the same-size average as whole numbers only (the complex
+# average has three decimals). Water, gas, hot water and heating are small, so
+# they use the complex average; only electricity shows same-size homes.
+V2_ENERGY_COMPLEX_AVG_KINDS: frozenset[str] = frozenset({"water", "gas", "hwater", "heat"})
 V2_LOGIN_BODY = "V2"
 V2_API_KEY = (
     "ZXlKaGJHY2lPaUpJVXpJMU5pSXNJblI1Y0NJNklrcFhWQ0o5LmV5SnpaV055WlhRaU9pSXhNak0w"
@@ -93,18 +169,26 @@ NEW_FAN = "fans"
 NEW_LIGHT = "lights"
 NEW_SENSOR = "sensors"
 NEW_SWITCH = "switchs"
+NEW_BUTTON = "buttons"
+NEW_EVENT = "events"
+NEW_LOCK = "locks"
+NEW_ALARM = "alarm_control_panels"
 
 MAIN_DEVICES: list[str] = [
     "fan",
     "ventil",
-    "elevator:direction",
-    "elevator:floor",
     "gas",
     "doorlock",
     "elevator",
     "elevator:up",
     "mode",
 ]
+
+# 허브 디바이스에 붙는 유형. MAIN_DEVICES 는 unique_id 에도 쓰여서 (해시 접미사 없음)
+# 이미 있는 엔티티를 바꾸지 않도록, 나중에 생긴 유형은 여기에만 추가해요.
+# Types attached to the hub device. MAIN_DEVICES also shapes unique_ids (no hash
+# suffix), so types added later go only here to keep existing unique_ids.
+HUB_DEVICE_TYPES: list[str] = [*MAIN_DEVICES]
 
 PLATFORM_SIGNAL_MAP = {
     Platform.BINARY_SENSOR.value: NEW_BINARY_SENSOR,
@@ -113,6 +197,10 @@ PLATFORM_SIGNAL_MAP = {
     Platform.LIGHT.value: NEW_LIGHT,
     Platform.SENSOR.value: NEW_SENSOR,
     Platform.SWITCH.value: NEW_SWITCH,
+    Platform.BUTTON.value: NEW_BUTTON,
+    Platform.EVENT.value: NEW_EVENT,
+    Platform.LOCK.value: NEW_LOCK,
+    Platform.ALARM_CONTROL_PANEL.value: NEW_ALARM,
 }
 
 DEVICE_PLATFORM_MAP = {
@@ -139,10 +227,13 @@ DEVICE_PLATFORM_MAP = {
     # outside temperature and AI mode the heating controller reports (0x42 request / 0xC2 reply).
     "heating": Platform.SENSOR.value,
     "heating:outsidetemp": Platform.SENSOR.value,
-    "elevator": Platform.SWITCH.value,
-    "elevator:up": Platform.SWITCH.value,
-    "elevator:direction": Platform.SENSOR.value,
-    "elevator:floor": Platform.SENSOR.value,
+    # 누르면 한 번 호출해요 (v1.4.36 까지 스위치). / One call per press
+    # (switches up to v1.4.36).
+    "elevator": Platform.BUTTON.value,
+    "elevator:up": Platform.BUTTON.value,
+    # 공동현관 문열기 (스마트홈 2.0). 누르면 한 번 열려요.
+    # Lobby door (Smart Home 2.0). Each press opens it once.
+    "lobby": Platform.BUTTON.value,
     # 외출(away) 모드 — iparkapp 게이트웨이에서만 노출됨.  서버는 "normal" /
     # "unoccupied" 두 상태를 ``remote_access_mode`` 로 보고하며, 활성화 명령
     # ``unoccupied`` 만 받습니다 (해제는 키패드의 비밀번호 입력이 필요한
@@ -161,6 +252,31 @@ DEVICE_PLATFORM_MAP = {
     # 'heatsource' (the extra heat reading the wallpad reports past
     # ``status_map.unit_cnt``) was dropped entirely in v1.4.11 — see the
     # ENERGY_FRIENDLY_LABELS comment below for why.
+}
+
+# 단지 서버의 도어락은 원격으로 열 수 없어요. 공식 앱도 "보안상의 사유로
+# 닫기 기능만 제공됩니다" 라고 해요. 1.0 은 상태만 보여 주는 센서예요.
+# The complex server can't open the door lock remotely; the official app says
+# "for security reasons only closing is offered". On 1.0 it is a status sensor.
+CENTER_PLATFORM_MAP = {
+    **DEVICE_PLATFORM_MAP,
+    "doorlock": Platform.BINARY_SENSOR.value,
+    "mode": Platform.BINARY_SENSOR.value,
+    # 차량 입출차 (스마트홈 2.0). 새 기록마다 이벤트 하나예요.
+    # Car entries (Smart Home 2.0): one event per new record.
+    "car": Platform.EVENT.value,
+}
+
+# 2.0 은 앱처럼 도어락을 잠그고 외출방범을 켤 수 있어요. 그래서 상태와
+# 동작을 한 엔티티에 둬요: 도어락은 lock (잠그기만), 외출방범은
+# alarm_control_panel (외출 설정만, 해제는 월패드에서).
+# 2.0 can lock the door and set away mode, as the app does, so status and
+# action share one entity: the door lock is a lock (lock only) and away mode
+# an alarm_control_panel (arm away only; disarming is done at the wallpad).
+CENTER_V2_PLATFORM_MAP = {
+    **CENTER_PLATFORM_MAP,
+    "doorlock": Platform.LOCK.value,
+    "mode": Platform.ALARM_CONTROL_PANEL.value,
 }
 
 # iPark 앱에는 도어락 제어 경로가 없으므로 이 게이트웨이에서만 읽기 전용입니다.
@@ -193,6 +309,8 @@ FRIENDLY_TYPE_NAMES: dict[str, str] = {
     "heating": "Heating",
     "energy": "Energy",
     "elevator": "Elevator",
+    "lobby": "Lobby Doors",
+    "car": "Car",
 }
 
 # 엔티티 표시명 단순화 — v1.4.3.
@@ -207,7 +325,8 @@ SINGLE_CHANNEL_TYPES: set[str] = {"doorlock", "gas", "fan", "ventil"}
 # 친근한 에너지 라벨 — Friendly per-sub_id labels for BESTIN Energy entities.
 # The raw sub_ids ("avg_elec", "mine_gas", "hwater" ...) come straight from
 # the iparkapp REST payload and are cryptic in HA. Two axes: "mine_*" is the
-# household reading, "avg_*" is the complex-wide neighbor average.
+# household reading, "avg_*" is the complex-wide neighbor average. Smart Home
+# 2.0 relabels the whole-complex kinds "complex avg" (center.py).
 #
 # v1.4.11 — 라벨을 '항목 우선' 형태로 바꿉니다. HA 디바이스 카드는 엔티티를
 # 이름순으로 정렬하므로, 이전의 "Neighbor avg ..." 접두사 방식은 우리 집

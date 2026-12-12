@@ -145,8 +145,9 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
         We cannot know what the wallpad did while HA was down, so recomputing
         from an observed temperature beats restoring a guess.
         """
-        # 듀티 사이클은 iparkapp 게이트웨이 전용입니다 — duty cycling exists
-        # only on the iparkapp gateway; the other two have nothing to restore.
+        # 듀티 사이클은 iPark 앱 방식과 스마트홈 2.0 방별 온도조절기에만 있어요.
+        # Duty cycling exists on the iparkapp gateway and on per-room 2.0
+        # thermostats; elsewhere there is nothing to restore.
         restore = getattr(self.hub.api, "restore_duty_cycle_state", None)
         if not callable(restore):
             return
@@ -345,4 +346,9 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
         keeps the HA UI honest. RS-485 / HDC paths are unaffected. The HDC API
         also has a ``version``, so ``_version_exists`` cannot tell them apart.
         """
+        # 2.0 은 단지가 알려 준 단위를 따라요 (center.py thermostat_step).
+        # 2.0 follows the step the complex reports (center.py thermostat_step).
+        step = getattr(getattr(self.hub, "api", None), "thermostat_step", None)
+        if isinstance(step, (int, float)) and not isinstance(step, bool) and step > 0:
+            return float(step)
         return 1.0 if self.hub.cntr_version == SMART_HOME_APP else 0.5

@@ -3,11 +3,11 @@
     "config": {
         "step": {
             "user": {
-                "description": "If socket or serial communication is ready, press the local button to start. If IPARK Smart Home app is officially supported, additional features are provided through Smart Home integration. The new 'iPark Smarthome App' option works through the apartment complex's central server, the same way the official Android app does.",
+                "description": "Most homes use the IPARK Smart Home integration. It works through the complex's server, like the official app. Pick local communication if your wallpad has an RS-485 socket or serial adapter. Pick 'iPark Smarthome App (old)' only if your complex is still on the old iPark app server.",
                 "menu_options": {
-                    "local": "Local Communication Connection",
                     "center": "IPARK Smart Home Integration",
-                    "iparkapp": "iPark Smarthome App"
+                    "local": "Local Communication Connection",
+                    "iparkapp": "iPark Smarthome App (old)"
                 }
             },
             "local": {
@@ -27,10 +27,29 @@
                 }
             },
             "center_v2_start": {
-                "description": "Smart Home 2.0 needs a device UUID registered with your wallpad. Setting up for the first time? Register this Home Assistant now. It takes about a minute, and you need to be at the wallpad.",
+                "description": "Choose how to connect to Smart Home 2.0. If your wallpad has no mobile device registration menu, log in with the ID and password from the iPark Smart Home 2.0 app. Some complexes still accept the old app account. If the menu is there, you can also register this Home Assistant at the wallpad.",
                 "menu_options": {
+                    "center_v2_account": "Log in with ID and password",
                     "center_v2_register": "Register this Home Assistant (new)",
                     "center_v2": "I already have a UUID"
+                }
+            },
+            "center_v2_account": {
+                "description": "Pick your complex and enter your app ID and password. No account? Sign up in the iPark Smart Home 2.0 app. It works once the management office approves it, which can take a day or more.{report}",
+                "data": {
+                    "site": "Apartment complex",
+                    "server": "Complex server address",
+                    "username": "ID",
+                    "password": "Password"
+                },
+                "data_description": {
+                    "server": "Shown only when the complex list could not be loaded. For example https://xxx.hdc-smart.com"
+                }
+            },
+            "center_v2_region": {
+                "description": "Pick the region your complex is in.",
+                "data": {
+                    "region": "Region"
                 }
             },
             "center_v2_register": {
@@ -61,12 +80,7 @@
             },
             "center_v2": {
                 "data": {
-                    "elevator_number": "Elevator number",
-                    "ip_address": "IP address",
                     "uuid": "UUID"
-                },
-                "data_description": {
-                    "ip_address": "If elevator integration is required, please enter the IP address of the wall pad in the household."
                 },
                 "description": "{report}"
             },
@@ -120,17 +134,21 @@
             },
             "settings": {
                 "title": "Adjust User Options",
-                "description": "Thermostats expose the standard HA presets (Comfort / Eco / Sleep / Away / Vacation / Frost / Boost) per room. On the iPark Smarthome App option these also engage a software slow duty cycle (time-proportional control, not high-frequency PWM). Use the three importable HA Blueprints under `blueprints/automation/bestin/` for night setback / vacation / away schedules. See the [iPark Smarthome App guide]({duty_cycle_guide_url}) for details.\n\nRoom temperature sensors (optional, iPark Smarthome App only): through the app the wallpad's temperature arrives as whole degrees, rounded down, and the wall unit often reads high. Pick an HA temperature sensor for a room and its thermostat shows that sensor, and the duty cycle presets control on it. The wallpad's own reading stays available as the `wallpad_temperature` attribute. Leave a room empty to keep using the wallpad.\n{rooms}",
+                "description": "Thermostats expose the standard HA presets (Comfort / Eco / Sleep / Away / Vacation / Frost / Boost) per room. On the iPark Smarthome App option and on Smart Home 2.0 per-room thermostats these also engage a software slow duty cycle (time-proportional control, not high-frequency PWM). Use the three importable HA Blueprints under `blueprints/automation/bestin/` for night setback / vacation / away schedules. See the [iPark Smarthome App guide]({duty_cycle_guide_url}) for details.\n\nRoom temperature sensors (optional, iPark Smarthome App and Smart Home 2.0): through the app or the 2.0 server the wallpad's temperature arrives as whole degrees, rounded down, and the wall unit often reads high. Pick an HA temperature sensor for a room and its thermostat shows that sensor, and the duty cycle presets control on it. The wallpad's own reading stays available as the `wallpad_temperature` attribute. Leave a room empty to keep using the wallpad.\n{rooms}",
                 "data": {
                     "max_send_retry": "Max Send Retry",
                     "packet_viewer": "Packet Viewer",
                     "scan_interval": "Scan Interval (minutes)",
+                    "car_poll": "Car entries",
                     "room_temp_sensor_1": "Room 1 temperature sensor",
                     "room_temp_sensor_2": "Room 2 temperature sensor",
                     "room_temp_sensor_3": "Room 3 temperature sensor",
                     "room_temp_sensor_4": "Room 4 temperature sensor",
                     "room_temp_sensor_5": "Room 5 temperature sensor",
                     "room_temp_sensor_6": "Room 6 temperature sensor"
+                },
+                "data_description": {
+                    "car_poll": "Fires an event with the plate when a car enters or leaves the complex's car park. Pick every 2 minutes if an automation uses it; with the regular update, events can arrive up to one scan interval late."
                 }
             },
             "report": {
@@ -143,6 +161,29 @@
         },
         "abort": {
             "report_ready": "## 1. ⬇ Download the diagnostics file: {diag}\n## 2. [👉 Open the GitHub issue]({url})\n## 3. Drag the downloaded file into the GitHub issue and submit\n\n**The Close button only closes this window and sends nothing.** Click 1 and 2 first.\n\nYou need a GitHub login. The download link works for 10 minutes. If it fails: Settings > Devices & services > BESTIN > ⋮ (three dots) > Download diagnostics\n\n---\n\nWhat the link contains:\n\n{summary}\n\n---\n\n## 1. ⬇ Download the diagnostics file: {diag}\n## 2. [👉 Open the GitHub issue]({url})\n## 3. Drag the downloaded file into the GitHub issue and submit"
+        }
+    },
+    "selector": {
+        "car_poll": {
+            "options": {
+                "off": "Off",
+                "regular": "With the regular update",
+                "fast": "Every 2 minutes (for automations)"
+            }
+        }
+    },
+    "exceptions": {
+        "doorlock_no_remote_unlock": {
+            "message": "This door lock can only be locked remotely, like the official app. To open it, enter the passcode or use the handle at the door."
+        },
+        "doorlock_lock_failed": {
+            "message": "Couldn't lock the door: it still reads unlocked after several tries, so the complex server may not be reaching the lock. Try again in a moment, or check it at the door."
+        },
+        "away_no_remote_disarm": {
+            "message": "Away mode can only be armed remotely, like the official app. To clear it, use the wallpad."
+        },
+        "away_arm_failed": {
+            "message": "Couldn't set away mode: it still reads off after the command, so the complex server may not have applied it. Try again in a moment."
         }
     }
 }

@@ -27,6 +27,10 @@ class _Platform(enum.Enum):
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    BUTTON = "button"
+    EVENT = "event"
+    LOCK = "lock"
+    ALARM_CONTROL_PANEL = "alarm_control_panel"
 
 
 class _Placeholder(str):
@@ -596,6 +600,48 @@ async def missing_maker():
 
 
 asyncio.run(missing_maker())
+
+
+async def unanswered_command():
+    """Resends log at debug; the failure line names the room, value and packet."""
+    import logging as _logging
+    records = []
+    handler = _logging.Handler()
+    handler.emit = records.append
+    logger = controller.LOGGER
+    logger.addHandler(handler)
+    old_level = logger.level
+    logger.setLevel(_logging.DEBUG)
+    ctrl4 = object.__new__(controller.BestinController)
+    ctrl4.make_light_packet = lambda *a: bytes([0x02, 0x31, 0x0D])
+    sent = []
+
+    async def send_data(packet):
+        sent.append(packet)
+
+    class _Queue:
+        async def delete(self, item):
+            sent.append("deleted")
+
+    ctrl4.send_data = send_data
+    ctrl4.queue = _Queue()
+    ctrl4.entry = types.SimpleNamespace(options={"max_send_retry": 2})
+    queue = {"device_type": "light", "timestamp": 0, "room_id": 3, "pos_id": 1,
+             "sub_type": None, "value": True, "send_retry": 1,
+             "command_packet": None, "acknowledgment": None}
+    for _ in range(2):
+        await ctrl4.handle_packet_queue(queue)
+    logger.removeHandler(handler)
+    logger.setLevel(old_level)
+    sending = [r.levelname for r in records if r.getMessage().startswith("Sending")]
+    check("only the first send logs at info", sending, ["INFO", "DEBUG"])
+    failed = [r.getMessage() for r in records if "Failed after" in r.getMessage()]
+    check("failure line names room, value and packet", failed,
+          ["light: Failed after 2 attempts, no ACK (room 3, value True, packet 02310d)"])
+    check("failed command leaves the queue", sent[-1], "deleted")
+
+
+asyncio.run(unanswered_command())
 
 # Thermostat heating or idle (status bits from Camblin, https://github.com/Camblin/ha-bestin).
 # Byte 6: 0x01 on, 0x10 heating now. The real dump packet has 0x02 (off).

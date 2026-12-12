@@ -12,6 +12,7 @@ another.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
@@ -66,10 +67,42 @@ def _secrets(hass: HomeAssistant) -> list[str]:
     host (a home with both RS-485 and iPark set up) must be hidden too.
     """
     sources: list[Any] = []
+    names: set[str] = set()
     for other in hass.config_entries.async_entries(DOMAIN):
         sources.append(other.data)
         sources.append({"unique_id": other.unique_id, "title": other.title})
-    return sorted(set(collect_secrets(*sources)), key=len, reverse=True)
+        names.update(str(v) for v in _site(other) if v)
+    # 단지 코드와 이름은 보여요. 제목 "단지이름 동/호" 에서는 동/호만 가려요.
+    # The complex code and name stay visible; from a title like
+    # "<complex> <dong>/<ho>" only the dong/ho part is hidden.
+    # 이름은 띄어쓰기로 떨어진 단어일 때만 빼요. 토큰 안의 "12" 같은 짧은
+    # 코드로 토큰을 쪼개면 조각이 그대로 보여요.
+    # A name is taken out only as a whole word; splitting a token on a short
+    # code like "12" inside it would leave the pieces readable.
+    patterns = [
+        re.compile(rf"(?<!\S){re.escape(name)}(?!\S)") for name in names
+    ]
+    secrets: set[str] = set()
+    for secret in collect_secrets(*sources):
+        rest = secret
+        for pattern in patterns:
+            rest = pattern.sub(" ", rest)
+        if rest == secret:
+            secrets.add(secret)
+            continue
+        secrets.update(p for p in rest.split() if len(p) >= 3)
+    return sorted(secrets, key=len, reverse=True)
+
+
+def _site(entry: ConfigEntry) -> tuple[str | None, str | None]:
+    """단지 코드와 이름 / Complex code and name, when the entry has them."""
+    site = entry.data.get(CONF_IPARKAPP_SITE)
+    if isinstance(site, dict):
+        return site.get("sitecode"), site.get("sitename")
+    session = entry.data.get(CONF_SESSION)
+    if isinstance(session, dict):
+        return session.get("site"), session.get("site_name")
+    return None, None
 
 
 def _gateway(hass: HomeAssistant, entry: ConfigEntry, hub: Any) -> dict[str, Any]:
@@ -79,6 +112,12 @@ def _gateway(hass: HomeAssistant, entry: ConfigEntry, hub: Any) -> dict[str, Any
     # No hub because setup failed: use the state saved just before it went.
     failed = hass.data.get(FAILED_GATEWAY_KEY, {}).get(entry.entry_id)
     return dict(failed) if failed else {}
+
+
+def _redact_state(state: Any) -> Any:
+    """차량 번호 같은 값은 repr 로 바꾸기 전에 가려요.
+    Redact keys such as the car plate before the state becomes a repr."""
+    return async_redact_data(state, TO_REDACT) if isinstance(state, dict) else state
 
 
 def _devices(hub: Any) -> list[dict[str, Any]]:
@@ -92,7 +131,7 @@ def _devices(hub: Any) -> list[dict[str, Any]]:
                 "domain": getattr(profile, "domain", None),
                 "device_type": getattr(info, "device_type", None),
                 "room": getattr(info, "room", None),
-                "state": repr(getattr(info, "state", None))[:300],
+                "state": repr(_redact_state(getattr(info, "state", None)))[:300],
             }
         )
     return out
@@ -125,16 +164,13 @@ async def async_collect(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, An
     """가린 진단 데이터 전체 / The full, redacted diagnostics data."""
     secrets = _secrets(hass)
     hub = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    site = entry.data.get(CONF_IPARKAPP_SITE) or {}
     counts, entity_rows = _entities(hass, entry)
     snapshot: dict[str, Any] = {
         "integration": {
             "version": await integration_version(hass),
             "ha_version": HA_VERSION,
             "gateway": gateway_kind(entry),
-            "site": " ".join(
-                str(v) for v in (site.get("sitecode"), site.get("sitename")) if v
-            ) or None,
+            "site": " ".join(str(v) for v in _site(entry) if v) or None,
             "entry_state": getattr(entry.state, "value", str(entry.state)),
         },
         "setup_error": hass.data.get(SETUP_ERRORS_KEY, {}).get(entry.entry_id),

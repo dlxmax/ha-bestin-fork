@@ -7,12 +7,15 @@ import re
 from datetime import datetime
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.const import CONF_USERNAME, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from .const import DOMAIN, LOGGER, PLATFORMS, CONF_SESSION
+from .const import (
+    DOMAIN, LOGGER, PLATFORMS, CONF_SESSION, CONF_V2_ACCOUNT_ID,
+    CONF_CAR_POLL, CAR_POLL_OFF,
+)
 from .errors import BestinIparkAppError, IparkAppAuthError
 from .hub import BestinHub
 from .iparkapp_const import CONF_IPARKAPP_SITE
@@ -47,39 +50,110 @@ _LAST_IPARKAPP_ATTEMPT: dict[str, float] = {}
 
 
 def _cleanup_stale_doorlock_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """도어락의 이전 플랫폼 엔티티를 레지스트리에서 제거합니다.
+    """도어락·외출 모드의 이전 플랫폼 엔티티를 레지스트리에서 제거해요.
 
-    v1.4.2 는 모든 게이트웨이에서 도어락을 ``binary_sensor`` 로 옮겼습니다.
-    v1.4.22 부터 RS-485 와 클라우드는 포크 이전과 같은 ``switch`` 로 돌아가고,
-    제어 경로가 없는 iPark 앱만 ``binary_sensor`` 로 남습니다. 게이트웨이에
-    맞지 않는 쪽의 엔트리는 'unavailable' 로 남지 않도록 제거합니다.
+    RS-485 도어락은 ``switch``, iPark 앱과 클라우드 1.0 은 상태 센서
+    (``binary_sensor``) 예요. 2.0 은 도어락이 ``lock``, 외출 모드가
+    ``alarm_control_panel`` 이라서, 예전 센서·스위치·버튼은 지워요.
+    게이트웨이에 맞지 않는 쪽의 엔트리가 'unavailable' 로 남지 않게 해요.
 
-    v1.4.2 moved the door lock to ``binary_sensor`` on every gateway. From
-    v1.4.22 RS-485 and cloud are back on the pre-fork ``switch``, and only the
-    iPark app, which has no control endpoint, stays on ``binary_sensor``. Entries
-    on the platform the gateway no longer uses are removed so they do not linger
-    as 'unavailable' orphans.
+    The RS-485 door lock is a ``switch``; the iPark app and cloud 1.0 show a
+    status sensor (``binary_sensor``). On 2.0 the door lock is a ``lock`` and
+    away mode an ``alarm_control_panel``, so the old sensors, switch and
+    buttons go. Entries on a platform the gateway no longer uses are removed
+    so they do not linger as 'unavailable' orphans.
     """
-    stale_domain = (
-        Platform.SWITCH.value
-        if CONF_IPARKAPP_SITE in entry.data
-        else Platform.BINARY_SENSOR.value
-    )
-    removed = _remove_entities_matching(hass, entry, _DOORLOCK_RE, stale_domain)
+    if CONF_SESSION in entry.data and CONF_USERNAME not in entry.data:
+        removed = [
+            entity_id
+            for domain in (
+                Platform.SWITCH.value,
+                Platform.BINARY_SENSOR.value,
+                Platform.BUTTON.value,
+            )
+            for entity_id in _remove_entities_matching(hass, entry, _DOORLOCK_RE, domain)
+            + _remove_entities_matching(hass, entry, _MODE_RE, domain)
+        ]
+    else:
+        stale_domain = (
+            Platform.SWITCH.value
+            if CONF_IPARKAPP_SITE in entry.data or CONF_SESSION in entry.data
+            else Platform.BINARY_SENSOR.value
+        )
+        removed = _remove_entities_matching(hass, entry, _DOORLOCK_RE, stale_domain)
     if removed:
         LOGGER.info(
-            "오래된 도어락 %s 엔티티 %d개 제거 / "
-            "Removed %d stale doorlock %s entries.",
-            stale_domain,
+            "예전 도어락·외출 모드 엔티티 %d개 제거 / "
+            "Removed %d old door lock and away mode entries: %s",
             len(removed),
             len(removed),
-            stale_domain,
+            ", ".join(removed),
         )
+
+
+def _cleanup_elevator_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """예전 엘리베이터 엔티티를 레지스트리에서 제거해요 (클라우드 2.0 만).
+
+    v1.4.36 이후 엘리베이터 호출은 스위치가 아니라 버튼이에요. 층수·방향
+    센서와 엘리베이터별 하향 호출도 뺐어요. 층수는 관리자용 스트림에만
+    있었는데 2.0 계정으로도 401 이고, 호출은 엘리베이터와 상관없이 같은
+    요청이에요. 'unavailable' 로 남지 않도록 지워요.
+
+    After v1.4.36 elevator calls are buttons, not switches, and the floor and
+    direction sensors and the per-car down calls are gone: the floor came
+    only from the admin stream, which answers 401 even to a 2.0 account, and
+    every car's call was the same request. Removed so they do not linger as
+    'unavailable' orphans. RS-485 has no elevator entities.
+    """
+    if CONF_SESSION not in entry.data:
+        return
+    removed = _remove_entities_matching(
+        hass, entry, _ELEVATOR_SWITCH_RE, Platform.SWITCH.value
+    ) + _remove_entities_matching(hass, entry, _ELEVATOR_GONE_RE)
+    if removed:
+        LOGGER.info(
+            "예전 엘리베이터 엔티티 %d개 제거 / Removed %d old elevator entries: %s",
+            len(removed), len(removed), ", ".join(removed),
+        )
+
+
+def _cleanup_car_entity(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """차량 입출차를 끄면 이벤트 엔티티를 지워요 / Remove the car event when it is off.
+
+    끈 채로 두면 'unavailable' 로 남아요. 다시 켜면 첫 읽기에서 다시 생겨요.
+    Left alone it would linger as 'unavailable'. Turning it back on brings
+    it back with the first read.
+    """
+    if (entry.options or {}).get(CONF_CAR_POLL) != CAR_POLL_OFF:
+        return
+    ent_reg = er.async_get(hass)
+    device_ids = {
+        ent.device_id
+        for ent in ent_reg.entities.values()
+        if ent.config_entry_id == entry.entry_id
+        and ent.domain == Platform.EVENT.value
+        and _CAR_RE.match(ent.unique_id or "")
+        and getattr(ent, "device_id", None)
+    }
+    removed = _remove_entities_matching(hass, entry, _CAR_RE, Platform.EVENT.value)
+    # 빈 "BESTIN Car" 기기도 지워요. / Drop the emptied "BESTIN Car" device too.
+    dev_reg = dr.async_get(hass)
+    for device_id in device_ids:
+        if not er.async_entries_for_device(
+            ent_reg, device_id, include_disabled_entities=True
+        ):
+            dev_reg.async_remove_device(device_id)
+    if removed:
+        LOGGER.info("Car entries are off, removed %s", ", ".join(removed))
 
 
 # urlsafe-base64 hash suffix may include '_' and '-' (e.g. 'RI4_NLDU').
 _HASH_SUFFIX = r"(-[A-Z0-9_-]+)?"
 _DOORLOCK_RE = re.compile(r".*doorlock", re.IGNORECASE)
+_MODE_RE = re.compile(r"^bestin_mode_")
+_ELEVATOR_SWITCH_RE = re.compile(r"^bestin_elevator_")
+_CAR_RE = re.compile(r"^bestin_car_")
+_ELEVATOR_GONE_RE = re.compile(r"^bestin_elevator_1_(floor_\d+|direction_\d+|[2-4])$")
 _LEGACY_HEATSOURCE_RE = re.compile(rf"^bestin_heatsource_\d+_supply{_HASH_SUFFIX}$")
 
 # v1.4.11 — 도어락 unique_id 가 서버 응답의 unit_num 철자에 딸려 다녔습니다.
@@ -164,7 +238,7 @@ def _remove_device_if_empty(
 
 
 def _cleanup_legacy_doorlock_subtype(
-    hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub
+    hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub, hub_device_id: str
 ) -> None:
     """v1.4.11 마이그레이션: 유령 'BESTIN Door Lock' 디바이스를 제거합니다.
 
@@ -178,7 +252,25 @@ def _cleanup_legacy_doorlock_subtype(
     the separate device group was minted under an older unique_id rule, never
     repopulated, and has been sitting there holding a single permanently
     'unavailable' entity.
+
+    v1.4.36 이후의 2.0 'Lock door' 버튼도 처음엔 같은 식별자의 별도
+    디바이스에 붙었어요. 이제 허브에 붙으니, 남아 있는 엔티티를 허브로
+    옮긴 뒤 빈 디바이스를 지워요. 옮기지 않고 지우면 이름 변경 같은 사용자
+    설정이 함께 사라져요.
+
+    The 2.0 "Lock door" button added after v1.4.36 first landed on a separate
+    device with that same identifier. It belongs to the hub now, so any
+    entities still there move to the hub before the empty device is removed;
+    removing it first would drop the user's renames and settings with it.
     """
+    legacy = _get_device(hass, entry, (DOMAIN, f"{hub.wp_version}_Doorlock"))
+    if legacy is not None and legacy.id != hub_device_id:
+        ent_reg = er.async_get(hass)
+        for ent in er.async_entries_for_device(
+            ent_reg, legacy.id, include_disabled_entities=True
+        ):
+            if not _LEGACY_DOORLOCK_SUBTYPE_RE.match(ent.unique_id or ""):
+                ent_reg.async_update_entity(ent.entity_id, device_id=hub_device_id)
     removed = _remove_entities_matching(
         hass, entry, _LEGACY_DOORLOCK_SUBTYPE_RE, Platform.BINARY_SENSOR.value
     )
@@ -424,7 +516,7 @@ def _register_hub_device(hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub
     # 허브 디바이스가 존재해야 실행할 수 있는 v1.4.11 정리 작업들.
     # v1.4.11 cleanups — these need the hub device to exist first.
     _merge_main_device_into_hub(hass, entry, hub, hub_device.id)
-    _cleanup_legacy_doorlock_subtype(hass, entry, hub)
+    _cleanup_legacy_doorlock_subtype(hass, entry, hub, hub_device.id)
     _cleanup_heat_supply_sensors(hass, entry)
 
 
@@ -473,17 +565,44 @@ def _remember_failed_gateway(hass: HomeAssistant, entry_id: str, hub: BestinHub)
         hass.data.setdefault(FAILED_GATEWAY_KEY, {})[entry_id] = snapshot
 
 
+async def _log_startup(hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub) -> None:
+    """버전과 연결 방식을 한 줄로 남겨요 / Log the version and connection type.
+
+    로그 일부만 붙여 넣어도 무엇을 쓰는지 알 수 있게요. 단지 서버 주소는
+    공개 이슈에 붙여 넣으니 남기지 않아요.
+    So even a partial log paste says what is in use. The complex server
+    address is left out, since logs get pasted into public issues.
+    """
+    try:
+        from homeassistant.loader import async_get_integration
+
+        version = (await async_get_integration(hass, DOMAIN)).version
+    except Exception:  # noqa: BLE001 - only for the log line
+        version = None
+    if CONF_IPARKAPP_SITE in entry.data:
+        method = "iPark Smarthome App (old)"
+    elif CONF_SESSION not in entry.data:
+        method = "local RS-485"
+    else:
+        method = f"IPARK {hub.cntr_version}"
+        if "2.0" in str(hub.cntr_version):
+            method += ", ID login" if CONF_V2_ACCOUNT_ID in entry.data else ", UUID"
+    LOGGER.info(f"Starting BESTIN {version or '?'}: {method}")
+
+
 async def _async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the BESTIN integration."""
     _cleanup_stale_doorlock_entities(hass, entry)
     _cleanup_legacy_heatsource_sensors(hass, entry)
+    _cleanup_elevator_entities(hass, entry)
+    _cleanup_car_entity(hass, entry)
     hub = BestinHub(hass, entry)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = hub
+    await _log_startup(hass, entry, hub)
 
     # iPark 스마트홈 앱 — new gateway type takes precedence when its key is present.
     if CONF_IPARKAPP_SITE in entry.data:
         _register_hub_device(hass, entry, hub)
-        LOGGER.info("Start iParkApp initialization.")
         await _async_setup_iparkapp(hass, entry, hub)
     elif CONF_SESSION not in entry.data:
         try:
@@ -499,7 +618,6 @@ async def _async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass.data[DOMAIN].pop(entry.entry_id)
             raise ConfigEntryNotReady(f"Could not connect to {hub.hub_id}.")
 
-        LOGGER.info("Start serial initialization.")
         try:
             await hub.async_initialize_serial()
         except OSError as ex:
@@ -512,12 +630,14 @@ async def _async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _register_hub_device(hass, entry, hub)
     else:
         _register_hub_device(hass, entry, hub)
-        LOGGER.info("Start center initialization.")
         await hub.async_initialize_center()
 
     entry.async_on_unload(
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, hub.shutdown)
     )
+    # 바뀐 게 옵션일 때만 다시 불러와요 (세션 갱신은 data 만 바꿔요).
+    # Reload only when the options change; a session refresh changes data only.
+    hub.loaded_options = dict(entry.options)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -544,7 +664,16 @@ async def async_remove_config_entry_device(
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Handle options update."""
+    """옵션이 바뀌면 다시 불러와요 / Reload when the options change.
+
+    토큰 갱신은 entry.data 만 바꾸고, 그때 다시 불러오면 듀티 사이클과
+    읽기 상태가 모두 처음부터 시작해요.
+    A token refresh changes entry.data only; reloading then would restart
+    every duty cycle and reset the read state.
+    """
+    hub = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if hub is not None and getattr(hub, "loaded_options", None) == dict(entry.options):
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
@@ -557,3 +686,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await hub.async_close()
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """항목을 지우면 저장한 차량 기록 id 도 지워요.
+    Removing the entry also removes its saved car record id."""
+    from homeassistant.helpers.storage import Store
+
+    try:
+        await Store(hass, 1, f"{DOMAIN}.cars.{entry.entry_id}").async_remove()
+    except Exception:  # noqa: BLE001
+        pass

@@ -1,8 +1,8 @@
 """Offline tests for issue #8: elevator 401 and server request records.
 
   1. The elevator call uses the official app's /v2/api/elevator/{down|up}
-     with access-token, falling back to the old admin call; the SSE status
-     request sends access-token (it used to send no headers at all).
+     with access-token. The old admin call and the floor stream (both 401
+     for every account) are never requested, even when the app call fails.
   2. Every request to the server is recorded for diagnostics: method, host
      and path (never the query string, which carries the v1 login), status,
      and the start of the reply when the server refuses.
@@ -75,6 +75,7 @@ for _name in ("bst.const", "bst.controller", "bst.until"):
 sys.modules["bst.const"].LOGGER = logging.getLogger("test")
 sys.modules["bst.const"].CONF_SESSION = "session"
 sys.modules["bst.const"].BRAND_PREFIX = "bestin"
+sys.modules["bst.const"].SMART_HOME_1 = "Smart Home 1.0"
 sys.modules["bst.const"].V2_USER_AGENT = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36"
 
 
@@ -99,8 +100,8 @@ def check(name, got, want):
 
 
 seen: dict[str, dict] = {}
-# How the fake server answers: app = "ok" | "fail" | 404 | 401; sse = 200 | 401.
-mode = {"app": "ok", "sse": 200}
+# How the fake server answers: app = "ok" | "fail" | 404 | 401.
+mode = {"app": "ok"}
 calls: list[str] = []
 
 
@@ -114,22 +115,21 @@ async def app_handler(request):
 
 
 async def apply_handler(request):
-    body = await request.json()
-    calls.append(f"admin {body.get('direction')}")
-    seen["apply"] = dict(request.headers)
-    if request.headers.get("access-token") != "TOKEN":
-        return web.Response(status=401, text='{"err":"invalid token"}')
+    # 예전 관리자 경로: 불리면 안 돼요. / The old admin path: must never be called.
+    calls.append("admin")
     return web.Response(text='{"result":"ok"}', content_type="text/plain")
 
 
-async def sse_handler(request):
-    seen["sse"] = dict(request.headers)
-    if mode["sse"] != 200:
-        return web.Response(status=mode["sse"], text="no")
-    resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
-    await resp.prepare(request)
-    await resp.write(b'data: {"address": "other"}\n\n')
-    return resp
+# 1.0 기기 읽기: req_name 에 따라 답을 골라요. / 1.0 device reads by req_name.
+V1_REPLIES = {
+    "remote_access_light": '<imap><service><status_info unit_num="switch1" unit_status="on"/></service></imap>',
+    "remote_access_gas": "<imap><service result='fail'/></imap>",
+    "remote_access_ventil": "not xml <",
+}
+
+
+async def v1_handler(request):
+    return web.Response(text=V1_REPLIES.get(request.query.get("req_name"), ""))
 
 
 async def refused_handler(request):
@@ -140,8 +140,8 @@ async def main():
     app = web.Application()
     app.router.add_post("/v2/api/elevator/{direction}", app_handler)
     app.router.add_post("/v2/admin/elevators/home/apply", apply_handler)
-    app.router.add_get("/v2/admin/elevators/sse", sse_handler)
     app.router.add_get("/refused", refused_handler)
+    app.router.add_get("/mobilehome/data/getHomeDevice.php", v1_handler)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -177,44 +177,31 @@ async def main():
     check("app path used first", await call(), ["app down down"])
     check("app call sends access-token", seen["app"].get("access-token"), "TOKEN")
     check("app call sends no Authorization", "Authorization" in seen["app"], False)
-    check("SSE sends access-token", seen.get("sse", {}).get("access-token"), "TOKEN")
-    check("SSE sends the UUID", seen.get("sse", {}).get("Authorization"), "UUID")
 
     events = list(api.request_events)
-    check("both requests recorded",
+    check("only the call, no floor stream",
           [(e["method"], e["path"], e["status"]) for e in events],
-          [("POST", "/v2/api/elevator/down", 200),
-           ("GET", "/v2/admin/elevators/sse", 200)])
+          [("POST", "/v2/api/elevator/down", 200)])
     check("no body kept for a 200", events[0]["body"], None)
 
     check("up call", await call("up"), ["app up up"])
 
-    # Servers where only the old admin call works must keep working.
+    # The old admin call (/v2/admin/elevators/home/apply, 401 since Nov 13)
+    # is gone: a failed app call is not followed by it.
     mode["app"] = 404
-    check("missing app path -> admin call", await call(), ["app down down", "admin down"])
-    check("admin call keeps access-token", seen["apply"].get("access-token"), "TOKEN")
-    check("admin call keeps the UUID", seen["apply"].get("Authorization"), "UUID")
+    check("missing app path -> no admin call", await call(), ["app down down"])
     mode["app"] = "fail"
-    check("refused app call -> admin call", await call("up"), ["app up up", "admin up"])
+    check("refused app call -> no admin call", await call("up"), ["app up up"])
     mode["app"] = 401
-    check("401 app call -> admin call", await call(), ["app down down", "admin down"])
+    check("401 app call -> no admin call", await call(), ["app down down"])
     mode["app"] = "ok"
 
-    # The switches: the down switches are bestin_elevator_1_<car>, up is _up.
+    # The buttons: down is bestin_elevator_1_1, up is _up.
     calls.clear()
     await api.enqueue_command("bestin_elevator_1_1", None, switch="on")
-    await api.enqueue_command("bestin_elevator_1_2", None, switch="on")
     await api.enqueue_command("bestin_elevator_1_up", None, switch="on")
     await asyncio.sleep(0.3)
-    check("switches route down, down, up", calls, ["app down down", "app down down", "app up up"])
-
-    # Floor/direction: unavailable while the stream is refused, back when accepted.
-    mode["sse"] = 401
-    await api.fetch_elevator_status()
-    check("refused stream -> sensors unavailable", api.elevator_sse_refused, True)
-    mode["sse"] = 200
-    await api.fetch_elevator_status()
-    check("accepted again -> sensors back", api.elevator_sse_refused, False)
+    check("buttons route down, up", calls, ["app down down", "app up up"])
 
     async with api.session.get(f"{base}/refused?login_pwd=secret") as resp:
         caller_text = await resp.text()
@@ -234,6 +221,32 @@ async def main():
     check("snapshot carries the records", len(snap["events"]), len(api.request_events))
 
     await api.session.close()
+
+    # 1.0: each read is recorded per device, and the request record names the
+    # device (req_name and number) without the login query.
+    class V1Entry:
+        entry_id = "v1"
+        data = {"ip_address": f"127.0.0.1:{port}", "username": "u",
+                "password": "p", "session": {"PHPSESSID": "x"}}
+        options = {}
+
+    v1 = center.BestinCenterAPI(Hass(), V1Entry(), {}, "hub", "Smart Home 1.0", lambda *a: None)
+    v1._parse_common_status = lambda *a: None
+    for args in (("light", 2), ("gas",), ("gas",), ("ventil",), ("doorlock",)):
+        await v1.fetch_device_status(*args)
+    st = v1.v1_status
+    check("1.0 ok read", (st["light:2"]["result"], st["light:2"]["rows"], st["light:2"]["ever_ok"]),
+          ("ok", 1, True))
+    check("1.0 no status twice", (st["gas:1"]["result"], st["gas:1"]["fail_streak"]), ("no status", 2))
+    check("1.0 bad xml", st["ventil:1"]["result"], "bad xml")
+    check("1.0 empty reply", st["doorlock:1"]["result"], "empty")
+    check("1.0 failed reply kept", v1.v1_bad_reply["gas:1"], V1_REPLIES["remote_access_gas"])
+    check("1.0 request names the device", v1.request_events[0]["path"],
+          "/mobilehome/data/getHomeDevice.php?req_name=remote_access_light&req_dev_num=2")
+    snap = v1.diagnostics_snapshot()
+    check("1.0 snapshot has the table, no 2.0 fields",
+          ("status" in snap, "cars" in snap, "site_features" in snap), (True, False, False))
+    await v1.session.close()
     await runner.cleanup()
 
 

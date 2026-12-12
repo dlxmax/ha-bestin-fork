@@ -3,11 +3,11 @@
     "config": {
         "step": {
             "user": {
-                "description": "소켓이나 직렬 통신이 준비됐다면 로컬을 눌러 시작하세요. 단지가 IPARK 스마트홈을 공식 지원하면 스마트홈 연동으로 기능을 더 쓸 수 있어요. 새 'iPark 스마트홈 앱' 옵션은 단지 중앙 서버를 통해 안드로이드 앱과 같은 방식으로 통신해요.",
+                "description": "대부분 IPARK 스마트홈 연동을 사용해요. 공식 앱처럼 단지 서버를 통해 통신해요. 월패드에 RS-485 소켓이나 직렬 어댑터가 있다면 로컬 통신을 선택하세요. 'iPark 스마트홈 앱 (예전)'은 기존 iPark 앱 서버를 아직 사용하는 단지만 고르세요.",
                 "menu_options": {
-                    "local": "로컬 통신 연결 / Local Communication Connection",
                     "center": "IPARK 스마트홈 연동 / IPARK Smart Home Integration",
-                    "iparkapp": "iPark 스마트홈 앱 / iPark Smarthome App"
+                    "local": "로컬 통신 연결 / Local Communication Connection",
+                    "iparkapp": "iPark 스마트홈 앱 (예전) / iPark Smarthome App (old)"
                 }
             },
             "local": {
@@ -27,10 +27,29 @@
                 }
             },
             "center_v2_start": {
-                "description": "스마트홈 2.0을 이용하려면 월패드에 등록된 기기 UUID가 필요해요. 처음 설정하신다면 이 Home Assistant를 지금 등록하세요. 1분쯤 걸리니 월패드 앞에서 진행해 주세요. / Smart Home 2.0 needs a device UUID registered with your wallpad. Setting up for the first time? Register this Home Assistant now. It takes about a minute, and you need to be at the wallpad.",
+                "description": "스마트홈 2.0에 연결할 방법을 골라 주세요. 월패드에 모바일 기기 등록 메뉴가 없으면 아이파크 스마트홈 2.0 앱의 아이디와 비밀번호로 로그인하세요. 예전 앱 계정이 그대로 사용되는 단지도 있어요. 메뉴가 있다면 월패드 앞에서 이 Home Assistant를 등록할 수도 있어요. / Choose how to connect to Smart Home 2.0. If your wallpad has no mobile device registration menu, log in with the ID and password from the iPark Smart Home 2.0 app. Some complexes still accept the old app account. If the menu is there, you can also register this Home Assistant at the wallpad.",
                 "menu_options": {
+                    "center_v2_account": "아이디/비밀번호로 로그인 / Log in with ID and password",
                     "center_v2_register": "이 Home Assistant 새로 등록 / Register this Home Assistant (new)",
                     "center_v2": "UUID가 이미 있어요 / I already have a UUID"
+                }
+            },
+            "center_v2_account": {
+                "description": "단지를 고르고 앱 아이디와 비밀번호를 입력해 주세요. 계정이 없으면 아이파크 스마트홈 2.0 앱에서 회원가입하세요. 관리사무소에서 승인하면 사용할 수 있으며, 승인에 하루 이상이 걸릴 수 있어요.\n\nPick your complex and enter your app ID and password. No account? Sign up in the iPark Smart Home 2.0 app. It works once the management office approves it, which can take a day or more.{report}",
+                "data": {
+                    "site": "단지 / Apartment complex",
+                    "server": "단지 서버 주소 / Complex server address",
+                    "username": "아이디 / ID",
+                    "password": "비밀번호 / Password"
+                },
+                "data_description": {
+                    "server": "단지 목록을 불러오지 못했을 때만 보여요. 예: https://xxx.hdc-smart.com / Shown only when the complex list could not be loaded. For example https://xxx.hdc-smart.com"
+                }
+            },
+            "center_v2_region": {
+                "description": "단지가 있는 지역을 골라 주세요. / Pick the region your complex is in.",
+                "data": {
+                    "region": "지역 / Region"
                 }
             },
             "center_v2_register": {
@@ -61,12 +80,7 @@
             },
             "center_v2": {
                 "data": {
-                    "elevator_number": "엘리베이터 수 / Elevator number",
-                    "ip_address": "IP 주소 / IP address",
                     "uuid": "UUID"
-                },
-                "data_description": {
-                    "ip_address": "엘리베이터 연동이 필요할 때만 세대 월패드 IP 주소를 입력하세요. / Enter the wallpad IP only if you need elevator integration."
                 },
                 "description": "{report}"
             },
@@ -120,17 +134,21 @@
             },
             "settings": {
                 "title": "사용자 옵션 조정 / Adjust User Options",
-                "description": "온도조절기 (난방) 는 표준 HA 프리셋 (Comfort / Eco / Sleep / Away / Vacation / Frost / Boost) 을 방마다 지원해요. iPark 스마트홈 앱 옵션에서는 슬로우 듀티 사이클 (시간 비례 제어) 도 함께 적용돼요. 야간 setback / 휴가 / 외출 자동화는 `blueprints/automation/bestin/` 의 HA Blueprint 3 개를 가져와 쓰세요. 자세한 내용은 [iPark 스마트홈 앱 가이드]({duty_cycle_guide_url}) 를 보세요. / Thermostats expose standard HA presets per-room. On the iPark Smarthome App option these also engage a software slow duty cycle (time-proportional control, not high-frequency PWM). Use the three importable HA Blueprints under `blueprints/automation/bestin/` for night setback / vacation / away schedules. See the [iPark Smarthome App guide]({duty_cycle_guide_url}) for details.\n\n객실 온도 센서 (선택, iPark 스마트홈 앱 전용): 앱으로는 월패드 온도가 정수로 내려서 오고, 월패드 센서는 실제보다 높게 읽을 때가 많아요. 방마다 HA 온도 센서를 고르면 온도조절기가 그 값을 보여 주고 듀티 사이클 프리셋도 그 값으로 제어해요. 월패드 값은 `wallpad_temperature` 속성에 남아요. 비워 두면 월패드 값을 그대로 써요. / Room temperature sensors (optional, iPark Smarthome App only): pick an HA sensor per room; the thermostat shows it and duty cycle presets control on it. Leave empty to use the wallpad.\n{rooms}",
+                "description": "온도조절기 (난방) 는 표준 HA 프리셋 (Comfort / Eco / Sleep / Away / Vacation / Frost / Boost) 을 방마다 지원해요. iPark 스마트홈 앱 옵션과 스마트홈 2.0 방별 온도조절기에서는 슬로우 듀티 사이클 (시간 비례 제어) 도 함께 적용돼요. 야간 setback / 휴가 / 외출 자동화는 `blueprints/automation/bestin/` 의 HA Blueprint 3 개를 가져와 쓰세요. 자세한 내용은 [iPark 스마트홈 앱 가이드]({duty_cycle_guide_url}) 를 보세요. / Thermostats expose standard HA presets per-room. On the iPark Smarthome App option and on Smart Home 2.0 per-room thermostats these also engage a software slow duty cycle (time-proportional control, not high-frequency PWM). Use the three importable HA Blueprints under `blueprints/automation/bestin/` for night setback / vacation / away schedules. See the [iPark Smarthome App guide]({duty_cycle_guide_url}) for details.\n\n객실 온도 센서 (선택, iPark 스마트홈 앱과 스마트홈 2.0): 앱이나 스마트홈 2.0 서버로는 월패드 온도가 정수로 내려서 오고, 월패드 센서는 실제보다 높게 읽힐 때가 많아요. 방마다 HA 온도 센서를 고르면 온도조절기가 그 값을 보여 줘요. 듀티 사이클 프리셋도 그 값으로 제어해요. 월패드 값은 `wallpad_temperature` 속성에 남아요. 비워 두면 월패드 값을 그대로 써요. / Room temperature sensors (optional, iPark Smarthome App and Smart Home 2.0): pick an HA sensor per room and the thermostat shows it, and the duty cycle presets control on it. Leave empty to use the wallpad.\n{rooms}",
                 "data": {
                     "max_send_retry": "최대 전송 재시도 / Max Send Retry",
                     "packet_viewer": "패킷 뷰어 / Packet Viewer",
                     "scan_interval": "스캔 간격 (분) / Scan Interval (minutes)",
+                    "car_poll": "차량 입출차 / Car entries",
                     "room_temp_sensor_1": "1번 방 온도 센서 / Room 1 temperature sensor",
                     "room_temp_sensor_2": "2번 방 온도 센서 / Room 2 temperature sensor",
                     "room_temp_sensor_3": "3번 방 온도 센서 / Room 3 temperature sensor",
                     "room_temp_sensor_4": "4번 방 온도 센서 / Room 4 temperature sensor",
                     "room_temp_sensor_5": "5번 방 온도 센서 / Room 5 temperature sensor",
                     "room_temp_sensor_6": "6번 방 온도 센서 / Room 6 temperature sensor"
+                },
+                "data_description": {
+                    "car_poll": "단지 주차장에 차량이 들어오거나 나갈 때 차량 번호와 함께 이벤트를 보내요. 자동화에 쓰려면 '2분마다'를 고르세요. 정기 조회와 함께 사용하면 이벤트가 스캔 간격만큼 늦게 올 수 있어요. / Fires an event with the plate when a car enters or leaves the complex's car park. Pick every 2 minutes if an automation uses it; with the regular update, events can arrive up to one scan interval late."
                 }
             },
             "report": {
@@ -143,6 +161,29 @@
         },
         "abort": {
             "report_ready": "## 1. ⬇ 진단 파일 내려받기 / Download the diagnostics file: {diag}\n## 2. [👉 GitHub 이슈 열기 / Open the GitHub issue]({url})\n## 3. 내려받은 파일을 GitHub 이슈 입력란에 끌어다 놓고 제출 / Drag the downloaded file into the GitHub issue and submit\n\n**'닫기' 는 이 창만 닫고, 아무것도 보내지 않아요.** 1번과 2번을 먼저 눌러 주세요.\n**The Close button only closes this window and sends nothing.** Click 1 and 2 first.\n\nGitHub 로그인이 필요해요. 내려받기 링크는 10분 동안만 돼요. 안 되면: 설정 > 기기 및 서비스 > BESTIN > ⋮ (점 세 개) > 진단 다운로드\nYou need a GitHub login. The download link works for 10 minutes. If it fails: Settings > Devices & services > BESTIN > ⋮ (three dots) > Download diagnostics\n\n---\n\n링크에 담기는 내용 / What the link contains:\n\n{summary}\n\n---\n\n## 1. ⬇ 진단 파일 내려받기 / Download the diagnostics file: {diag}\n## 2. [👉 GitHub 이슈 열기 / Open the GitHub issue]({url})\n## 3. 내려받은 파일을 GitHub 이슈 입력란에 끌어다 놓고 제출 / Drag the downloaded file into the GitHub issue and submit"
+        }
+    },
+    "selector": {
+        "car_poll": {
+            "options": {
+                "off": "끄기 / Off",
+                "regular": "정기 조회와 함께 / With the regular update",
+                "fast": "2분마다 (자동화용) / Every 2 minutes (for automations)"
+            }
+        }
+    },
+    "exceptions": {
+        "doorlock_no_remote_unlock": {
+            "message": "이 도어락은 공식 앱과 마찬가지로 원격으로는 잠금만 할 수 있어요. 열 때는 문 앞에서 비밀번호를 누르거나 손잡이를 이용해 주세요."
+        },
+        "doorlock_lock_failed": {
+            "message": "문을 잠그지 못했어요. 여러 번 시도했는데도 여전히 열림 상태로 나와요. 단지 서버가 도어락과 통신하지 못한 것 같으니, 잠시 뒤에 다시 시도하거나 문 앞에서 직접 확인해 주세요."
+        },
+        "away_no_remote_disarm": {
+            "message": "외출방범은 공식 앱처럼 원격으로는 설정만 할 수 있어요. 해제할 때는 월패드를 직접 이용해 주세요."
+        },
+        "away_arm_failed": {
+            "message": "외출방범을 설정하지 못했어요. 명령을 보냈는데도 여전히 해제 상태로 나와요. 단지 서버가 명령을 적용하지 못한 것 같으니, 잠시 뒤에 다시 시도해 주세요."
         }
     }
 }

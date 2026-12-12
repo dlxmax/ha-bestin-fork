@@ -1,0 +1,121 @@
+blueprint:
+  name: "BESTIN: 차량 귀가 조명 / Lights on when the car comes home"
+  description: >
+    단지에 차량이 들어왔을 때 해가 졌고 켜진 조명이 하나도 없으면 조명을 모두
+    켜요. 스마트홈 2.0의 차량 입출차 이벤트를 사용해요. BESTIN 옵션에서 차량
+    입출차를 '2분마다'로 설정해야 해요. '정기 조회와 함께'로 두면 기록이 늦게
+    와서 대부분 반응하지 않아요.
+
+    When a car enters the complex after sunset and no lights are on, turns on
+    all lights. Uses the Smart Home 2.0 car entries event. Set Car entries to
+    "Every 2 minutes" in the BESTIN options. With "With the regular update",
+    records arrive too late and it mostly won't react.
+
+  domain: automation
+  homeassistant:
+    min_version: 2024.10.0
+  source_url: https://github.com/dlxmax/ha-bestin-fork/blob/main/blueprints/automation/bestin/car_arrival_lights.yaml
+
+  input:
+    car_event:
+      name: 차량 이벤트 / Car event
+      description: >
+        BESTIN 차량 입출차 이벤트 엔티티예요.
+        The BESTIN car entries event entity.
+      default: event.bestin_car
+      selector:
+        entity:
+          filter:
+            - integration: bestin
+              domain: event
+
+    plates:
+      name: 차량 번호 / Plates
+      description: >
+        우리 집 차량 번호를 쉼표로 구분해 적어 주세요 (예: 12가3456, 34나5678).
+        비워 두면 방문 차량을 포함한 모든 입차에 반응해요.
+        Your cars' plates, separated by commas (e.g. 12가3456, 34나5678).
+        Leave empty to react to every entry, visitors included.
+      default: ""
+      selector:
+        text:
+
+    max_age:
+      name: 최대 지연 / Max delay
+      description: >
+        서버 기록 시각을 기준으로 설정한 시간이 지난 입차에는 반응하지 않아요.
+        그때쯤이면 이미 집에 들어와 직접 조명을 켰을 테니까요. HA를 다시 시작한
+        뒤 채워지는 예전 기록에도 조명이 켜지지 않아요.
+        Entries older than this, by the server's record time, are ignored: by
+        then someone is already inside and has turned the lights on. Records
+        filled in after an HA restart don't turn the lights on either.
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 30
+          step: 1
+          unit_of_measurement: min
+
+    lights:
+      name: 조명 / Lights
+      description: >
+        켤 조명이에요. 켜진 조명이 있는지도 이 조명들로 확인해요. 비워 두면
+        집 안의 모든 조명을 켜요.
+        The lights to turn on. These are also the lights checked for being
+        on. Leave empty for every light in the home.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+
+mode: single
+max_exceeded: silent
+
+variables:
+  plates_input: !input plates
+  lights_input: !input lights
+  max_age: !input max_age
+  wanted_plates: >
+    {{ plates_input.replace(' ', '').split(',') | reject('eq', '') | list }}
+  target_lights: >
+    {{ lights_input if lights_input
+       else states.light | map(attribute='entity_id') | list }}
+
+triggers:
+  - trigger: state
+    entity_id: !input car_event
+    not_from:
+      - unavailable
+      - unknown
+
+conditions:
+  # 새 기록만 (HA 시작과 엔티티 생성은 제외) / New records only, not startup or entity creation
+  - condition: template
+    value_template: >
+      {{ trigger.from_state is not none
+         and trigger.to_state.state not in ['unavailable', 'unknown']
+         and trigger.to_state.attributes.event_type == 'entered' }}
+  # 서버 시각으로 최근 기록만 / Recent by the server's time only
+  - condition: template
+    value_template: >
+      {% set t = as_datetime(trigger.to_state.attributes.time, none) %}
+      {{ t is not none and (now() - t).total_seconds() < max_age * 60 }}
+  - condition: template
+    value_template: >
+      {{ not wanted_plates
+         or (trigger.to_state.attributes.plate or '') | replace(' ', '')
+            in wanted_plates }}
+  - condition: state
+    entity_id: sun.sun
+    state: below_horizon
+  - condition: template
+    value_template: >
+      {{ target_lights | select('is_state', 'on') | list | count == 0 }}
+
+actions:
+  - action: light.turn_on
+    target:
+      entity_id: "{{ target_lights }}"

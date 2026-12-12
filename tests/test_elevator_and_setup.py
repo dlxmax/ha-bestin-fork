@@ -1,11 +1,11 @@
-"""Offline tests for v1.4.23: two-elevator floors (issue #2) and the
-config-flow hub with no entry yet (issue #4).
+"""Offline tests for v1.4.23: the config-flow hub with no entry yet (issue #4),
+and the center diagnostics snapshot. The two-elevator floor test (issue #2)
+went with the floor sensors after v1.4.36.
 
 Loads the real center.py and hub.py with stubbed Home Assistant / aiohttp
 modules, the same way test_center_session.py does.
 """
 
-import asyncio
 import json
 import importlib.util
 import logging
@@ -135,79 +135,14 @@ class _Entry:
     options = {}
 
 
-def make_api(cars=2):
+def test_snapshot():
     api = center.BestinCenterAPI(
         _Permissive(), _Entry(), {}, "hub", "Smart Home 2.0", lambda *a: None
     )
-    api.elevator_number = cars
-    api.register_elevator = "HOME"
-    api.sets = {}
-
-    def set_device(device_type, room, sub, value):
-        api.sets[sub] = value
-
-    api.set_device = set_device
-    return api
-
-
-def move(serial, floor, direction="down"):
-    return json.dumps(
-        {"address": "HOME", "move_info": {"Serial": serial, "Floor": floor, "MoveDir": direction}}
-    )
-
-
-async def no_sleep(_seconds):
-    return None
-
-
-async def test_two_cars():
-    api = make_api(2)
-    await api.handle_message_info(move("E2", "12"))
-    await api.handle_message_info(move("E1", "3", "up"))
-    await api.handle_message_info(move("E2", "11"))
-    check("car seen first owns slot 1", api.sets.get("floor_1"), "11")
-    check("second car gets slot 2", api.sets.get("floor_2"), "3")
-    check("second car direction", api.sets.get("direction_2"), "Up")
-    check("slots are stable", api.elevator_slots, {"E2": 1, "E1": 2})
-
-    # Arrival: both cars show their own last floor, never 'Unknown'.
-    shown = []
-    real_set = api.set_device
-
-    def record(device_type, room, sub, value):
-        shown.append((sub, value))
-        real_set(device_type, room, sub, value)
-
-    api.set_device = record
-    real_sleep = center.asyncio.sleep
-    center.asyncio.sleep = no_sleep
-    try:
-        await api.handle_message_info(json.dumps({"address": "HOME", "arrived": True}))
-    finally:
-        center.asyncio.sleep = real_sleep
-    check("arrival shows car 1 floor", ("floor_1", "11") in shown, True)
-    check("arrival shows car 2 floor", ("floor_2", "3") in shown, True)
-    check("no Unknown anywhere", any(v == "Unknown" for _, v in shown), False)
-    check("then resets to idle", api.sets.get("direction_2"), "Idle")
-    check("arrival flag set", api.elevator_arrived, True)
-
-
-async def test_extra_car_ignored():
-    api = make_api(1)
-    await api.handle_message_info(move("A", "5"))
-    await api.handle_message_info(move("B", "9"))
-    check("only the configured number of slots", api.elevator_slots, {"A": 1})
-    check("extra car does not overwrite slot 1", api.sets.get("floor_1"), "5")
-
-
-def test_snapshot_drops_address():
-    api = make_api(2)
-    api._note_elevator_message({"address": "HOME", "move_info": {"Serial": "A"}})
-    api._note_elevator_message({"address": "OTHER", "x": 1})
     snap = api.diagnostics_snapshot()
     check("snapshot kind", snap["kind"], "center")
-    check("address not kept", any("address" in m for m in snap["elevator_messages"]), False)
-    check("address match recorded", [m["address_matches"] for m in snap["elevator_messages"]], [True, False])
+    check("no elevator stream fields",
+          [k for k in snap if k.startswith("elevator_") and k != "elevator_registered"], [])
     json.dumps(snap)
 
 
@@ -217,9 +152,7 @@ def test_hub_without_entry():
     check("conn_str uses the typed host and port", h.conn_str("10.0.0.5", 8899), "10.0.0.5:8899")
 
 
-asyncio.run(test_two_cars())
-asyncio.run(test_extra_car_ignored())
-test_snapshot_drops_address()
+test_snapshot()
 test_hub_without_entry()
 
 if failures:

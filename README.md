@@ -1,19 +1,16 @@
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge)](https://github.com/hacs/integration)
-
 # BESTIN
 
 > 한국 BESTIN / 현대 IPARK 월패드용 Home Assistant 커스텀 컴포넌트.  
 > *Home Assistant custom component for Korean BESTIN / Hyundai IPARK wallpads.*
 
-이 저장소는 [원본 `lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)을 포크하여, 같은 단지에서도 동작하지 않던 기존 두 가지 방식을 보완하는 세 번째 옵션인 **iPark 스마트홈 앱**을 추가해요. 자세한 프로젝트 소개는 [ABOUT.md](./ABOUT.md)를 보세요.  
-*This repo forks [the upstream `lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) and adds a third gateway, **iPark Smarthome App**, that fills the gap when the two existing methods don't work in a given complex. See [ABOUT.md](./ABOUT.md) for the full project overview.*
+이 저장소는 [원본 `lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)을 포크해서 유지보수를 이어 가고 있어요. 자세한 프로젝트 소개는 [ABOUT.md](./ABOUT.md)를 보세요.  
+*This repo forks [the upstream `lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) and carries on its maintenance. See [ABOUT.md](./ABOUT.md) for the full project overview.*
 
 ## 목차 / Contents
 
 - [프로젝트 소개 / About](#프로젝트-소개--about)
 - [유지보수 현황 / Maintenance status](#유지보수-현황--maintenance-status)
 - [어떤 방식을 선택해야 하나요? / Which method should I pick?](#어떤-방식을-선택해야-하나요--which-method-should-i-pick)
-- [추가 배경 / Why this fork exists](#추가-배경--why-this-fork-exists)
 - [설치 / Installation](#설치--installation)
 - [준비 / Prerequisites (RS-485 only)](#준비--prerequisites-rs-485-only)
 - [기능 / Features](#기능--features)
@@ -22,36 +19,34 @@
 
 ## 프로젝트 소개 / About
 
-세 가지 연결 방식 중 본인 단지·환경에 맞는 것을 선택해 월패드를 Home Assistant에 연동해요. 통합과 모든 문서는 한국어와 영어를 함께 지원해요.  
-*Three connection methods, pick whichever matches your complex/setup. Integration and all docs are bilingual (Korean first, English second).*
+BESTIN / HDC IPARK 월패드를 Home Assistant에 연결해요. 연결 방식은 세 가지예요. IPARK 스마트홈 연동(1.0 / 2.0, 2.0은 앱 아이디와 비밀번호로 로그인), 로컬 RS-485, 예전 iPark 스마트홈 앱 중에서 단지와 환경에 맞는 것을 고르세요. 통합과 모든 문서는 한국어와 영어를 함께 지원해요.  
+*Connects BESTIN / HDC IPARK wallpads to Home Assistant. There are three connection methods: the IPARK Smart Home integration (1.0 / 2.0; 2.0 logs in with your app ID and password), local RS-485, and the old iPark Smarthome app. Pick the one that fits your complex and setup. The integration and all docs are bilingual (Korean first, English second).*
 
 ## 유지보수 현황 / Maintenance status
 
 원본 [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)의 작업이 v1.1.9 이후로 중단되어, 이 포크 [`dlxmax/ha-bestin-fork`](https://github.com/dlxmax/ha-bestin-fork)가 유지보수를 이어받았어요. 버전별 변경 내용은 [Releases](https://github.com/dlxmax/ha-bestin-fork/releases)에서 볼 수 있어요.  
 *Upstream [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) development stopped after v1.1.9. This fork [`dlxmax/ha-bestin-fork`](https://github.com/dlxmax/ha-bestin-fork) has taken over maintenance. See [Releases](https://github.com/dlxmax/ha-bestin-fork/releases) for what changed in each version.*
 
+관리자 집에서도 이제 IPARK 스마트홈 2.0을 사용하고 있어요. 그래서 새로운 기능은 2.0에 먼저 반영돼요. 다른 연결 방식도 계속 수정하고 있으니, 잘 안 되는 부분이 있다면 [문제 신고](#문제-신고--reporting-a-problem)를 통해 알려 주세요.  
+*The maintainer's home is now on IPARK Smart Home 2.0, so new features land on 2.0 first. The other connection methods still get fixes; if something isn't working, please follow [Reporting a problem](#문제-신고--reporting-a-problem).*
+
 ## 어떤 방식을 선택해야 하나요? / Which method should I pick?
 
 | 방식 / Method | 적합한 환경 / Best for | 가이드 / Guide |
 |---|---|---|
+| **IPARK 스마트홈 연동 / IPARK Smart Home integration** | 대부분의 단지. 아이파크 스마트홈 2.0 앱(또는 1.0 앱)을 쓰는 단지라면 이걸 고르세요. 2.0은 앱 아이디와 비밀번호로 로그인돼요.<br>*Most complexes. Pick this if your complex uses the iPark Smart Home 2.0 app (or the 1.0 app). Version 2.0 logs in with your app ID and password.* | [guide/center.md](./guide/center.md) |
 | **로컬 RS-485 / Local RS-485** | 월패드 라인에 직접 연결할 하드웨어가 있고, 인터넷·서버에 기대지 않는 구성을 원할 때.<br>*You have RS-485 hardware and prefer a server-free setup.* | [guide/install.md](./guide/install.md) |
-| **IPARK 스마트홈 클라우드 / IPARK Smart Home cloud** | 공식 클라우드 (`center.hdc-smart.com`)가 잘 동작하는 신축·중형 단지.<br>*Newer complexes where the official cloud responds.* | [guide/center.md](./guide/center.md) |
-| **iPark 스마트홈 앱 / iPark Smarthome App** | 안드로이드 iPark 스마트홈 앱은 동작하나 RS-485 어댑터 / 클라우드 / 단지 웹사이트가 동작하지 않는 구형 단지.<br>*Older complexes where the Android iPark Smarthome app works but RS-485, cloud, or the apartment website don't.* | [guide/iparkapp.md](./guide/iparkapp.md) |
+| **iPark 스마트홈 앱 (예전) / iPark Smarthome App (old)** | 예전 안드로이드 iPark 스마트홈 앱 서버를 아직 쓰는 구형 단지. HDC가 이런 서버를 2.0으로 옮기거나 닫고 있어요.<br>*Older complexes still on the old Android iPark Smarthome app server. HDC is moving these servers to 2.0 or shutting them down.* | [guide/iparkapp.md](./guide/iparkapp.md) |
 
-잘 모르겠으면 **iPark 스마트홈 앱 옵션**부터 써 보세요. 하드웨어도 토큰 등록도 필요 없어서 가장 쉬워요.  
-*If unsure, try the **iPark Smarthome App** option first: no hardware, no token registration, lowest barrier to entry.*
-
-## 추가 배경 / Why this fork exists
-
-기존 두 가지 방식 (RS-485 / 웹사이트 기반 클라우드 연동)은 이 포크 작성자의 집에서 동작하지 않았어요. 월패드는 RS-485보다 오래된 RS-422 라인을 사용해 어댑터로 신호 해석이 어려웠고, 단지 웹사이트(`http://<단지IP>/`)의 제어는 응답이 없었어요. 반면 안드로이드 [iPark 스마트홈 앱](https://play.google.com/store/apps/details?id=com.mobiletalk.iparkhomenet)은 같은 단지 서버에서 잘 동작했어요. 앱을 리버스 엔지니어링한 결과, 앱은 웹사이트와 동일한 URL을 호출하지만 두 가지 핵심 차이가 있었어요. 정확한 PHP 경로 (`/webapp/data/...`)와 필수 AJAX 헤더 (`X-Requested-With: XMLHttpRequest`)예요. 'iPark 스마트홈 앱' 옵션은 이 두 차이를 그대로 반영해서 같은 단지에서 안정적으로 동작해요.  
-*The two existing methods (RS-485 and the website-based cloud integration) didn't work in this fork's author's home. The wallpad uses the older RS-422 line so off-the-shelf adapters can't read it cleanly, and **the apartment website's controls (`http://<complex-IP>/`) silently dropped every command**. The Android [iPark Smarthome app](https://play.google.com/store/apps/details?id=com.mobiletalk.iparkhomenet) however works fine against the same server. Reverse-engineering the app revealed it hits the same server but with two critical differences from the website: the correct PHP path (`/webapp/data/...`) and a mandatory AJAX header (`X-Requested-With: XMLHttpRequest`). The new "iPark Smarthome App" option mirrors both, which makes it work reliably in homes where the website method does not.*
+잘 모르겠으면 **IPARK 스마트홈 연동**의 2.0부터 해 보세요. 하드웨어 없이 앱 아이디와 비밀번호만 있으면 돼요.  
+*If unsure, start with version 2.0 of the **IPARK Smart Home integration**: no hardware, just your app ID and password.*
 
 ## 설치 / Installation
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=dlxmax&repository=ha-bestin-fork&category=Integration)
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=dlxmax&repository=ha-bestin-fork&category=integration)
 
-이 통합을 설치하려면 이 GitHub Repo를 HACS Custom Repositories에 추가하거나 위의 배지를 클릭하세요. 설치한 뒤 Home Assistant를 다시 시작하세요.  
-*Add this GitHub repo to HACS Custom Repositories or click the badge above. Restart Home Assistant after install.*
+위 배지를 누르면 Home Assistant의 Marketplace에서 이 저장소가 열려요. 직접 추가하려면 Marketplace의 **Custom repositories**에 이 GitHub 저장소 주소를 넣으세요. 설치한 뒤 Home Assistant를 다시 시작하세요.  
+*Click the badge above to open this repository in Home Assistant's Marketplace. To add it by hand, enter this GitHub repo's address under __Custom repositories__ in the Marketplace. Restart Home Assistant after install.*
 
 1. **기기 및 서비스** 메뉴에서 **통합구성요소 추가하기**를 클릭하세요.  
    *In the **Devices & Services** menu, click **Add Integration**.*
@@ -59,20 +54,20 @@
    *Search for `BESTIN` and pick it from the results.*
 3. 아래 세 옵션 중 본인 환경에 맞는 것을 고르세요 / *Then pick the option that matches your setup:*
 
-   #### 1. 로컬 통신 / Local communication (RS-485)
+   #### 1. IPARK 스마트홈 연동 / IPARK Smart Home integration
+   - 버전을 고르세요. 2.0은 지역과 단지를 고른 뒤 앱 아이디와 비밀번호로 로그인해요. 월패드 등록이나 UUID로도 할 수 있어요. / *Pick the version. For 2.0, pick your region and complex, then log in with your app ID and password; wallpad registration or a UUID also work.*
+   - 자세한 절차는 [guide/center.md](./guide/center.md)를 보세요. / *Full instructions in [guide/center.md](./guide/center.md).*
+
+   #### 2. 로컬 통신 / Local communication (RS-485)
    - **IP 주소 / IP address**:
      - **EW11** 사용 시: `192.168.x.x` 형식의 IP 주소를 입력하세요 / *EW11: enter an IP such as `192.168.x.x`*
      - **USB to 485** 사용 시: `/dev/ttyXXX` 경로를 입력하세요 / *USB-to-485: enter a `/dev/ttyXXX` path*
    - **포트 / Port**: EW11의 포트 번호 (기본값 8899). USB-to-485는 비워 두세요. / *EW11 port (default 8899). Leave empty for USB-to-485.*
    - 어댑터 설치는 [guide/install.md](./guide/install.md)를 보세요. / *See [install guide](./guide/install.md) for adapter setup.*
 
-   #### 2. IPARK 스마트홈 클라우드 / IPARK Smart Home cloud
-   - 버전 (1.0 / 2.0)을 고른 뒤 단지 IP / UUID 등록 절차를 진행하세요. / *Pick the version (1.0 / 2.0) and complete the IP / UUID registration steps.*
-   - 자세한 절차는 [guide/center.md](./guide/center.md)를 보세요. / *Full instructions in [guide/center.md](./guide/center.md).*
-
-   #### 3. iPark 스마트홈 앱 / iPark Smarthome App
+   #### 3. iPark 스마트홈 앱 (예전) / iPark Smarthome App (old)
    - 자동 조회된 단지 목록에서 자신의 단지를 고르고, 안드로이드 앱과 같은 아이디·비밀번호로 로그인하세요. IP나 토큰은 입력할 필요 없어요. / *Pick your complex from the auto-fetched directory, then sign in with the same credentials you use in the Android app. No IP entry, no token copy-paste.*
-   - 자세한 내용은 [guide/iparkapp.md](./guide/iparkapp.md)를 보세요. / *See [guide/iparkapp.md](./guide/iparkapp.md) for details.*
+   - 예전 iPark 앱 서버를 아직 쓰는 단지에서만 돼요. 자세한 내용은 [guide/iparkapp.md](./guide/iparkapp.md)를 보세요. / *Only for complexes still on the old iPark app server. See [guide/iparkapp.md](./guide/iparkapp.md) for details.*
 
 4. 설정을 마치고 통합이 로드되면 기기가 자동으로 나타나요.  
    *Once the integration finishes loading, the new devices will appear automatically.*
@@ -97,22 +92,23 @@ iPark 스마트홈 앱 / 클라우드 옵션은 따로 하드웨어가 필요 �
 |---|---|---|
 | 콘센트 / Outlet | O | 실시간 사용량, 대기전력 자동차단 / Live usage, standby auto-cutoff |
 | 조명 / Light | O | 디밍, 색온도 / Dimming, color temperature |
-| 엘리베이터 / Elevator | O | 클라우드 v2.0 한정. 하향·상향 호출 스위치, 층수·방향 센서(서버가 보내 줄 때만) / Cloud v2.0 only. Call down and call up switches; floor and direction sensors where the server sends them |
+| 엘리베이터 / Elevator | O | 클라우드 v2.0 한정. 하향·상향 호출 버튼 / Cloud v2.0 only. Call down and call up buttons |
 | HEMS | O | 실시간 + 총합 사용량 / Live + total usage |
 | 환기 / Ventilation | O | 프리셋 (자연풍) / Presets (natural ventilation) |
 | 가스 / Gas valve | O | 닫기 전용 (앱 동일) / Close-only (matches the app) |
-| 도어락 / Door lock | O | RS-485 · 클라우드: 스위치, 켜기와 끄기가 같은 RS-485 패킷을 보내고, 클라우드 v1은 명령을 지원하지 않아요. iPark 스마트홈 앱: 상태 표시만 (앱 동일) / RS-485 and cloud: switch; on and off send the same RS-485 packet, and cloud v1 does not support the command. iPark Smarthome App: status only (matches the app) |
-| 난방 / Heating | O | 객실 + 추가 비제어 난방 온도 센서 (있는 경우, 정확한 의미는 단지마다 상이). 설정 단위 0.5°, iPark 스마트홈 앱 옵션은 1° (단지 서버가 정수만 받아요). 로컬 RS-485는 난방 중 / 대기 상태도 보여 줘요. / Per-room + an extra uncontrollable heat-temperature sensor where the wallpad reports more 'rooms' than it has thermostats (exact meaning varies by complex). Setpoints in 0.5° steps, 1° on the iPark Smarthome App option (the complex server only takes whole degrees). Local RS-485 also shows heating or idle. |
+| 도어락 / Door lock | O | RS-485: 스위치, 켜기와 끄기가 같은 RS-485 패킷을 보내요. 클라우드 1.0: 상태 센서. 2.0: 잠금 엔티티(앱처럼 잠그기만 되고 원격으로 열 수 없어요). iPark 스마트홈 앱: 상태 표시만 해요(앱과 같아요) / RS-485: switch; on and off send the same RS-485 packet. Cloud 1.0: status sensor. 2.0: a lock entity (lock only; can't be opened remotely, as in the app). iPark Smarthome App: status only (matches the app) |
+| 난방 / Heating | O | 객실 + 추가 비제어 난방 온도 센서 (있는 경우, 정확한 의미는 단지마다 상이). 설정 단위는 0.5°이고, iPark 스마트홈 앱 옵션은 1°예요(단지 서버가 정수만 받아요). IPARK 스마트홈 2.0은 단지가 허용하는 단위를 따라요. 로컬 RS-485는 난방 중 / 대기 상태도 보여 줘요. / Per-room + an extra uncontrollable heat-temperature sensor where the wallpad reports more 'rooms' than it has thermostats (exact meaning varies by complex). Setpoints in 0.5° steps, 1° on the iPark Smarthome App option (the complex server only takes whole degrees). IPARK Smart Home 2.0 uses the step the complex accepts. Local RS-485 also shows heating or idle. |
 | 난방 컨트롤러 사양 / Heating controller device info | O | RS-485 한정. 월패드가 5분마다 묻는 장치 정보(`0x81`)를 읽어 온도조절기의 최소/최대 설정 온도로 쓰고, 진단 정보에 방 수·지원 기능·제조사·펌웨어 날짜를 보여 줘요. 한 대의 월패드(방 5개)에서만 확인했어요. 필드 표: [guide/rs485-protocol.md](./guide/rs485-protocol.md) / RS-485 only. Reads the device info the wallpad requests every 5 minutes (`0x81`): used as the thermostats' min/max setpoint, and room count, supported features, vendor and firmware date appear in the diagnostics. Confirmed on one wallpad (5 rooms) only. Field table: [guide/rs485-protocol.en.md](./guide/rs485-protocol.en.md) |
 | 대기전력 차단 장치 / Standby cut-off units | O | RS-485 에너지 버스 한정 (`0x41`–`0x43`). 장치·회로마다 읽기 전용 binary sensor 네 개(mode, cut, cutvalue, overload). 한 대의 월패드에서만 확인했고 `mode`·`cutvalue`는 뜻을 확인하지 못해 기본으로 꺼져 있어요. 필드 표: [guide/rs485-protocol.md](./guide/rs485-protocol.md) / RS-485 energy bus only (`0x41`–`0x43`). Four read-only binary sensors per unit and circuit (mode, cut, cutvalue, overload). Confirmed on one wallpad only; what `mode` and `cutvalue` mean is not confirmed, so those two are disabled by default. Field table: [guide/rs485-protocol.en.md](./guide/rs485-protocol.en.md) |
 | 외기 온도와 AI 모드 / Outside temperature and AI mode | O | RS-485 한정. 월패드가 가끔 난방 컨트롤러에 알려 주는 외기 온도(`0x42` 요청, `0xC2` 답)를 온도 센서로 보여 줘요 (AI 모드는 진단 정보에만 담아요). 한 대의 월패드에서만 확인했어요 (월패드가 보내는 값이라 날씨 센서와 몇 도 차이가 날 수 있어요). 자세한 내용: [guide/rs485-protocol.md](./guide/rs485-protocol.md) / RS-485 only. The outside temperature the wallpad now and then tells the heating controller (`0x42` request, `0xC2` reply) appears as a temperature sensor (the AI mode is kept in the diagnostics only). Confirmed on one wallpad only (the value is whatever the wallpad sends, so it can differ a little from a weather sensor). Details: [guide/rs485-protocol.en.md](./guide/rs485-protocol.en.md) |
-| 객실별 실내 온도 센서 / Per-room temperature sensors | O | iPark 스마트홈 앱 옵션 한정. 통합 옵션에서 객실마다 HA 온도 센서를 지정하면 표시 온도와 듀티 사이클 제어가 월패드 대신 그 센서를 써요 (앱 경로는 월패드 온도를 정수로 내려요). / iPark Smarthome App option only. Pick an HA temperature sensor per room in the integration options and the displayed temperature and duty-cycle control use it instead of the wallpad (the app path floors wallpad readings to whole degrees). |
-| 외출 모드 / Away mode | O | iPark 스마트홈 앱 옵션 한정 (별도 entity) / iPark Smarthome App option only (separate entity) |
-| 에너지 모니터링 / Energy monitoring | O | 전기 / 가스 / 난방 / 온수 / 수도, iPark 스마트홈 앱 옵션 한정. 매시 10분에 갱신, 소수 첫째 자리 표시, 검침값이 없으면 0 대신 '-'. 누적 사용량은 HA 에너지 대시보드에 추가할 수 있어요. / Electric / Gas / Heat / Hot water / Water, iPark Smarthome App option only. Refreshed 10 minutes past each hour, shown to one decimal, a dash instead of a false 0 when no reading is published. Cumulative totals can be added to the HA Energy dashboard. |
-| 표준 HA 프리셋 (난방) / Standard HA presets (heating) | O | Comfort / Eco / Sleep / Away / Vacation / Frost / Boost, 객실별 / per-room. iPark 스마트홈 앱 옵션에서는 슬로우 듀티 사이클 (시간 비례 제어)이 함께 적용돼요 (다른 게이트웨이는 setpoint만 바꿔요). / On the iPark Smarthome App option these also engage a software slow duty cycle (time-proportional control); on other gateways they just change the setpoint. |
+| 객실별 실내 온도 센서 / Per-room temperature sensors | O | iPark 스마트홈 앱 옵션과 IPARK 스마트홈 2.0(방별 온도조절기)에서 사용해요. 통합 옵션에서 객실마다 HA 온도 센서를 지정하면 표시 온도와 듀티 사이클 제어가 월패드 대신 그 센서를 써요 (앱 경로는 월패드 온도를 정수로 내려요). / iPark Smarthome App option and IPARK Smart Home 2.0 (per-room thermostats). Pick an HA temperature sensor per room in the integration options and the displayed temperature and duty-cycle control use it instead of the wallpad (the app path floors wallpad readings to whole degrees). |
+| 외출 모드 / Away mode | O | iPark 스마트홈 앱(예전) 옵션은 상태 센서예요. IPARK 스마트홈 2.0은 경보 패널 엔티티로, 외출 설정만 되고 해제는 월패드에서 해야 해요. / A status sensor on the iPark Smarthome App (old) option. On IPARK Smart Home 2.0 an alarm panel that can arm away; disarming is done at the wallpad. |
+| 차량 입출차 / Car entries | O | IPARK 스마트홈 2.0의 차량 입출차 이벤트예요. 옵션에서 '정기 조회와 함께', '2분마다(자동화용)', '끄기' 중에서 고를 수 있어요. / Car entry events on IPARK Smart Home 2.0. In the options, read them with the regular update, every 2 minutes (for automations), or turn them off. |
+| 에너지 모니터링 / Energy monitoring | O | 전기 / 가스 / 난방 / 온수 / 수도 항목에 적용돼요. iPark 스마트홈 앱 (예전) 옵션과 IPARK 스마트홈 2.0에서 사용할 수 있어요. 항목마다 이번 달 우리 집 사용량과 단지 평균값이 생겨요. 매시 10분에 갱신돼요. 앱 옵션은 검침값이 없으면 0 대신 '-'로 표시돼요. 누적 사용량은 HA 에너지 대시보드에 추가할 수 있어요. / Electric / Gas / Heat / Hot water / Water, on the iPark Smarthome App (old) option and IPARK Smart Home 2.0. Each gets this month's usage for your home and the complex average. Refreshed at 10 minutes past each hour. On the app option, a dash instead of a false 0 when no reading is published. Cumulative totals can be added to the HA Energy dashboard. |
+| 표준 HA 프리셋 (난방) / Standard HA presets (heating) | O | Comfort / Eco / Sleep / Away / Vacation / Frost / Boost, 객실별 / per-room. iPark 스마트홈 앱 옵션과 IPARK 스마트홈 2.0의 방별 온도조절기에서는 슬로우 듀티 사이클(시간 비례 제어)이 함께 적용돼요(다른 방식은 설정 온도만 바꿔요). / On the iPark Smarthome App option and IPARK Smart Home 2.0 per-room thermostats these also engage a software slow duty cycle (time-proportional control); elsewhere they just change the setpoint. |
 | RS-485 연결 복구 / RS-485 connection recovery | O | 연결이 끊기면 다시 연결하고, 어긋난 데이터 뒤에는 다음 패킷을 다시 찾아요. / Reconnects after a drop, and finds the next packet after bad data. |
-| HA 자동화 Blueprints | O | 야간 setback / 휴가 일정 / 외출 자동 감지. `blueprints/automation/bestin/`의 3개 YAML을 한 번 임포트하면 HA UI에서 객실·시각·도우미를 채워 쓸 수 있어요. / Three importable blueprints (night setback, vacation window, away-when-empty) under `blueprints/automation/bestin/`. |
-| 단지 서버 부하 감소·장애 대응 / Server load and outages | O | iPark 스마트홈 앱 옵션 한정. 난방은 방마다 켜진 방은 5분, 꺼진 방은 30분, 그 외 장치는 60초마다 조회하고, 세대에 없는 장치는 조회 빈도를 줄여요. 서버 장애 때는 5분마다 다시 시도하고 HA 알림을 띄워요. / iPark Smarthome App option only. Thermostats are polled room by room, every 5 min for a room that is on and every 30 min for one that is off, other devices every 60 s, and devices the home doesn't have are backed off. During a server outage it retries every 5 min and raises an HA notification. |
+| HA 자동화 Blueprints | O | 야간 setback / 휴가 일정 / 외출 자동 감지 / 차량 귀가 조명. `blueprints/automation/bestin/`의 YAML을 한 번 임포트하면 HA UI에서 객실·시각·조명 등을 채워 쓸 수 있어요. / Importable blueprints (night setback, vacation window, away-when-empty, lights on when the car comes home) under `blueprints/automation/bestin/`. |
+| 단지 서버 부하 감소·장애 대응 / Server load and outages | O | iPark 스마트홈 앱 옵션: 난방은 방마다 켜진 방은 5분, 꺼진 방은 30분, 그 외 장치는 60초마다 조회하고, 세대에 없는 장치는 조회 빈도를 줄여요. 서버 장애 때는 5분마다 다시 시도하고 HA 알림을 띄워요. IPARK 스마트홈 2.0도 난방은 같은 방식으로 방마다 조회하고, 그 외 장치는 30분마다 조회해요. 한 번도 응답하지 않은 장치는 1시간에 한 번만 다시 조회해요. / iPark Smarthome App option: thermostats are polled room by room, every 5 min for a room that is on and every 30 min for one that is off, other devices every 60 s, and devices the home doesn't have are backed off. During a server outage it retries every 5 min and raises an HA notification. IPARK Smart Home 2.0 also reads thermostats room by room the same way, and other devices every 30 min. A device that has never answered is retried only once an hour. |
 
 - 추가 기기·속성이 필요하면 [이슈](https://github.com/dlxmax/ha-bestin-fork/issues)를 등록해 주세요. / *Open an [issue](https://github.com/dlxmax/ha-bestin-fork/issues) if your household has devices not in the table above.*
 

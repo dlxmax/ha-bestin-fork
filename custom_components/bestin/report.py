@@ -44,6 +44,9 @@ TO_REDACT: set[str] = {
     "username",
     "iparkapp_password",
     "iparkapp_username",
+    "v2_account_id",
+    "v2_account_password",
+    "v2_account_url",
     "host",
     "ip",
     "ip_address",
@@ -59,12 +62,18 @@ TO_REDACT: set[str] = {
     "unique_id",
     "title",
     "url",
+    "plate",
 }
 
 _IPV4_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 # 월패드 응답의 세대 정보와 월패드 IP / Household and wallpad IP in replies.
 _XML_ATTR_RE = re.compile(r'\b(sender|address)=(["\'])[^"\']*\2')
 _HOUSEHOLD_RE = re.compile(r"\d+\s*동\s*\d+\s*호")
+# 동 번호만 있어도 가려요 (공동현관 이름 "1xx동 지상1층", 엔티티 id "1xxdong_jisang1").
+# A building number alone is hidden too: lobby door names and their entity ids.
+_BUILDING_RE = re.compile(r"\d+(\s*동|dong)", re.IGNORECASE)
+# 차량 번호 ("12가3456", "123가4567") / Car plates.
+_PLATE_RE = re.compile(r"(?<!\d)\d{2,3}\s?[가-힣]\s?\d{4}(?!\d)")
 _SECRET_PARAM_RE = re.compile(
     r"(login_pwd|login_ide|PHPSESSID|access-token|refresh-token|Authorization|user_id|user_name)"
     r"(['\"]?\s*[=:]\s*['\"]?)[^&\s'\",;}]+",
@@ -128,6 +137,8 @@ def scrub_text(text: Any, secrets: Iterable[str] = ()) -> str:
     out = _SECRET_PARAM_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", out)
     out = _XML_ATTR_RE.sub(lambda m: f"{m.group(1)}={m.group(2)}{REDACTED}{m.group(2)}", out)
     out = _HOUSEHOLD_RE.sub("***동 ***호", out)
+    out = _BUILDING_RE.sub(lambda m: f"***{m.group(1)}", out)
+    out = _PLATE_RE.sub("***", out)
     out = _IPV4_RE.sub("x.x.x.x", out)
     return out
 
@@ -517,10 +528,6 @@ def build_summary_blocks(snapshot: dict[str, Any]) -> list[str]:
             ))
         if gw.get("login"):
             blocks.append(Block(f"**로그인 / Login:** `{gw['login']}`", _DROP_LOGIN))
-        samples = gw.get("last_bad_reply") or {}
-        if samples:
-            text = "\n".join(f"{key}: {val[:300]}" for key, val in sorted(samples.items())[:4])
-            blocks.append(Block("**실패 응답 예시 / Failed reply samples**\n```\n" + text + "\n```", _DROP_SAMPLES))
     elif kind == "rs485":
         blocks.append(
             f"**RS-485:** mode `{gw.get('gateway_type')}`, rooms `{gw.get('room_to_command')}`, "
@@ -539,15 +546,37 @@ def build_summary_blocks(snapshot: dict[str, Any]) -> list[str]:
                 _DROP_TABLE,
             ))
     elif kind == "center":
-        feats = ", ".join(f"{f.get('name')}×{f.get('quantity')}" for f in gw.get("features") or [])
-        blocks.append(
-            f"**Center:** `{gw.get('version')}`, features: {feats or '-'}, "
-            f"elevators `{gw.get('elevator_number')}`, slots `{gw.get('elevator_slots')}`"
+        feats = ", ".join(
+            f"{f.get('name')}×{f.get('quantity')}"
+            + (f" ({f['division']} rooms)" if f.get("division") else "")
+            for f in gw.get("features") or []
         )
-        msgs = gw.get("elevator_messages") or []
-        if msgs:
-            text = "\n".join(str(m)[:200] for m in msgs[-6:])
-            blocks.append(Block("**엘리베이터 메시지 / Elevator messages**\n```\n" + text + "\n```", _DROP_TABLE))
+        line = f"**Center:** `{gw.get('version')}`, features: {feats or '-'}"
+        if gw.get("site_features"):
+            line += f"; site: {', '.join(gw['site_features'])}"
+        step = (gw.get("thermostat") or {}).get("step")
+        if step:
+            line += f"; thermostat step: {step:g}"
+        cars = gw.get("cars") or {}
+        if cars.get("poll"):
+            line += f"; cars: {cars['poll']}"
+        if gw.get("reads_backed_off"):
+            line += f"; backed off: {', '.join(gw['reads_backed_off'])}"
+        blocks.append(line)
+        # 1.0 만 장치별 표가 있어요 (뒤로 미루는 칸은 없어요).
+        # Only 1.0 has the per-device table; it has no backed-off column.
+        rows = [row[:5] + row[6:] for row in _status_rows(gw.get("status") or {})]
+        if rows:
+            blocks.append(Block(
+                "**장치별 마지막 응답 / Last reply per device**\n\n"
+                + _table(["device", "result", "rows", "ever ok", "fails", "time"], rows),
+                _DROP_TABLE,
+            ))
+    if kind in ("iparkapp", "center"):
+        samples = gw.get("last_bad_reply") or {}
+        if samples:
+            text = "\n".join(f"{key}: {val[:300]}" for key, val in sorted(samples.items())[:4])
+            blocks.append(Block("**실패 응답 예시 / Failed reply samples**\n```\n" + text + "\n```", _DROP_SAMPLES))
 
     def log_lines(records: list[dict[str, str]]) -> str:
         return "\n".join(

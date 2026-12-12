@@ -43,7 +43,7 @@ _module("homeassistant.core", callback=lambda f: f)
 pkg = types.ModuleType("bst")
 pkg.__path__ = [REPO]
 sys.modules["bst"] = pkg
-_module("bst.const", DOMAIN="bestin", FRIENDLY_TYPE_NAMES={}, MAIN_DEVICES=())
+_module("bst.const", DOMAIN="bestin", FRIENDLY_TYPE_NAMES={}, MAIN_DEVICES=(), HUB_DEVICE_TYPES=())
 _module("bst.until", formatted_name=lambda s: s)
 
 _spec = importlib.util.spec_from_file_location("bst.device", f"{REPO}/device.py")

@@ -5,6 +5,7 @@ import xmltodict
 import xml.etree.ElementTree as ET
 import aiohttp
 import json
+import time
 from collections import deque
 
 from datetime import datetime, timedelta
@@ -18,9 +19,15 @@ from homeassistant.components.climate.const import (
     HVACMode,
 )
 from homeassistant.components.light import ColorMode
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_change,
+    async_track_time_interval,
+)
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.const import (
     CONF_IP_ADDRESS,
     CONF_USERNAME,
@@ -34,15 +41,21 @@ from homeassistant.const import (
 
 from .const import (
     LOGGER,
+    DOMAIN,
     BRAND_PREFIX,
     SMART_HOME_1,
     CONF_SESSION,
     DEFAULT_SCAN_INTERVAL,
+    FEATURE_STATUS_RETRY_SECONDS,
+    SESSION_REFRESH_RETRY_SECONDS,
+    READ_BACKOFF_SECONDS,
+    READ_BACKOFF_THRESHOLD,
     SPEED_STR_LOW,
     SPEED_STR_MEDIUM,
     SPEED_STR_HIGH,
     MAIN_DEVICES,
-    DEVICE_PLATFORM_MAP,
+    CENTER_PLATFORM_MAP,
+    CENTER_V2_PLATFORM_MAP,
     PLATFORM_SIGNAL_MAP,
     DeviceProfile,
     DeviceInfo,
@@ -50,7 +63,91 @@ from .const import (
     V2_LOGIN_BODY,
     V2_LOGIN_URL,
     V2_USER_AGENT,
+    CONF_V2_ACCOUNT_ID,
+    CONF_V2_ACCOUNT_PASSWORD,
+    CONF_V2_ACCOUNT_URL,
+    V2_ACCOUNT_REFRESH_MINUTES,
+    V2_DEVICE_ALIAS,
+    V2_LOBBY_APP_NAME,
+    V2_LOBBY_DOORS_PATH,
+    V2_SITE_PATH,
+    V2_ENERGY_PATH,
+    V2_ENERGY_KINDS,
+    V2_ENERGY_COMPLEX_AVG_KINDS,
+    ENERGY_FRIENDLY_LABELS,
+    V2_CARS_PATH,
+    V2_CAR_EVENTS,
+    CONF_CAR_POLL,
+    CAR_POLL_OFF,
+    CAR_POLL_FAST,
+    CAR_POLL_MODES,
+    DEFAULT_CAR_POLL,
+    CAR_FAST_POLL_SECONDS,
+    CAR_FAST_LIMIT,
+    CAR_REGULAR_LIMIT,
 )
+from .v2_account import v2_account_login
+from .iparkapp_const import (
+    ENERGY_POLL_MINUTE,
+    ROOM_PROBE_RANGE,
+    THERMOSTAT_IDLE_POLL_SECONDS,
+    THERMOSTAT_POLL_SECONDS,
+    room_temp_sensor_key,
+)
+from .room_sensor import room_sensor_celsius, room_temperature
+from .duty_cycle import (
+    PRESET_MODES_DEFAULT,
+    PRESET_NONE,
+    PRESET_PROFILES,
+    DutyCycleController,
+)
+
+# 듀티 사이클 상태를 climate 속성으로 보여 주는 키 / Duty-cycle keys shown
+# as climate attributes (the same keys as on the iPark app route).
+DUTY_CYCLE_KEYS = ("duty_cycle_period_s", "duty_cycle_pct", "duty_cycle_phase")
+
+# 상태 읽기 사이 간격(초)이에요. 시작할 때 한꺼번에 보내면 단지 서버가
+# result:fail 을 돌려줬어요.
+# Gap between status reads, in seconds. A burst at startup got result:fail
+# from the complex server.
+READ_GAP_SECONDS = 1.0
+
+# 온도조절기 읽기 차례를 이 간격으로 확인해요. 요청은 차례가 된 방만 보내요
+# (난방 중 5분, 꺼져 있으면 30분, iPark 앱 방식과 같아요).
+# How often to check which thermostat reads are due. Only due rooms are read
+# (5 min while heating, 30 min while off, as on the iPark app route).
+THERMOSTAT_TICK_SECONDS = 60
+
+
+class ServerReplyError(Exception):
+    """단지 서버의 HTTP 오류와 서버가 보낸 내용.
+    An HTTP error from the complex server, with what the server said."""
+
+
+async def reply_json(response) -> Any:
+    """응답을 JSON 으로 읽어요. HTTP 오류면 서버가 보낸 본문을 담아 알려요.
+    Read a reply as JSON; on an HTTP error, raise with the server's body,
+    since the status line alone (e.g. 500 Internal Server Error) says nothing."""
+    if response.status >= 400:
+        try:
+            body = (await response.text(errors="replace")).strip()[:200]
+        except Exception:  # noqa: BLE001
+            body = ""
+        raise ServerReplyError(
+            f"HTTP {response.status} from the complex server"
+            + (f": {body}" if body else "")
+        )
+    return await response.json(content_type=None)
+
+
+def why(ex: Exception) -> str:
+    """로그에 쓸 실패 이유 / A failure's reason for the log."""
+    if isinstance(ex, ServerReplyError):
+        return str(ex)
+    if isinstance(ex, (asyncio.TimeoutError, TimeoutError)):
+        return "no reply from the complex server (timeout)"
+    text = str(ex)
+    return f"{type(ex).__name__}: {text}" if text else type(ex).__name__
 
 
 class CenterAPIv2:
@@ -60,11 +157,88 @@ class CenterAPIv2:
         self, hass: HomeAssistant, entry: ConfigEntry
     ) -> None:
         """Initialize the CenterAPIv2."""
-        self.elevator_arrived = False
-        self.elevator_sse_warned = False
-        self.elevator_sse_refused = False
+        # 기능 상태 조회가 result:fail 로 오면 공식 앱은 알림을 띄웁니다.
+        # 우리는 백그라운드로 계속 조회하므로, 처음 실패할 때 한 번만
+        # 오류를 남기고 복구되면 다시 알립니다 (이슈 #24 의 ventil·gas
+        # 로그 소음).
+        # A feature status read that comes back result:fail means the
+        # cloud could not read the device; the official app alerts on it
+        # too. We poll in the background, so log the error once per
+        # failure and again on recovery, keyed by f"{feature}/{room}"
+        # (the ventil/gas log noise in issue #24).
+        self.feature_status_failed: set[str] = set()
+        # 읽기에 실패하면 다음 조회(기본 30분)까지 기다리지 않고 1분 뒤 한 번
+        # 더 읽어요. 실패한 것만, 한 번만 다시 읽어서 서버에 부담이 없어요.
+        # 키 → 예약 취소 함수.
+        # A failed read is retried once a minute later instead of waiting for
+        # the next poll (30 min by default). Only failed reads, only once, so
+        # the server sees almost no extra load. Key -> cancel callback.
+        self.feature_status_retry: dict[str, Any] = {}
+        # 한 번도 읽힌 적 없는 읽기가 READ_BACKOFF_THRESHOLD 번 연달아
+        # 실패하면 한 시간에 한 번만 읽어요 (iPark 앱 방식과 같아요). 단지에
+        # 없는 기기를 30분마다 계속 묻지 않으려고요. 키 → 다음 읽기 시각.
+        # A read that has never worked and fails READ_BACKOFF_THRESHOLD times
+        # in a row drops to once an hour (as on the iPark app route), so a
+        # device the complex doesn't have isn't asked about every 30 min.
+        # Key -> monotonic time of the next try.
+        self.read_ever_ok: set[str] = set()
+        self.read_fail_streak: dict[str, int] = {}
+        self.read_next_try: dict[str, float] = {}
+        # 온도조절기 읽기는 30분 조회에서 빠지고 방마다 차례를 따로 가져요.
+        # Thermostat reads leave the 30 min pass and keep their own schedule
+        # per room. Read key -> monotonic due time.
+        self.thermostat_reads: list[tuple[str, int, str | None]] = []
+        self.thermostat_next: dict[str, float] = {}
+        self.thermostat_running: bool = False
+        # 설정 범위 밖이라 방이 아닌 줄 (예: "6"). / Rows that are not rooms.
+        self.thermostat_ignored: set[str] = set()
+        # 옵션에서 고른 방 온도 센서 (방 번호 → entity_id).
+        # Room temperature sensors from the options (room -> entity_id).
+        self.room_sensors: dict[int, str] = {
+            room: entity_id
+            for room in ROOM_PROBE_RANGE
+            if (entity_id := (entry.options or {}).get(room_temp_sensor_key(room)))
+        }
+        # 방별 온도조절기(2.0 "division")의 슬로우 듀티 사이클이에요. iPark 앱
+        # 방식과 같은 제어기라, 프리셋을 고르면 그 방을 분 단위로 켰다 껐다 해요.
+        # The slow duty cycle for per-room thermostats (2.0 "division"). The
+        # same controller as the iPark app route: picking a preset cycles
+        # that room on and off over minutes.
+        self.duty_cycle = DutyCycleController(
+            send_command=self._send_duty_pulse,
+            on_state_change=self._duty_cycle_changed,
+        )
+        # 예전 설정에서 월패드 IP 를 넣었으면 엘리베이터 호출을 켰다는 뜻이에요.
+        # An old setup with a wallpad IP opted in to elevator calls.
         self.register_elevator: str | None = entry.data.get(CONF_IP_ADDRESS)
-        self.elevator_number: int = entry.data.get("elevator_number", 1)
+        # 단지가 쓰는 부가 기능. 아직 못 읽었으면 None 이에요 (다음 조회 때
+        # 다시 읽어요). Extra features the complex offers; None until read
+        # (retried on the next poll).
+        self.site_categories: set[str] | None = None
+        # refs/site 의 site_energy (에너지 종류 수) / energy kinds the complex has.
+        self.site_energy: int = 0
+        # 공동현관 문 id → 로비폰 표시 이름. / Lobby door id -> lobby phone name.
+        self.lobby_doors: dict[str, str] = {}
+        # 공동현관 목록을 읽었는지 / Whether the lobby door list has been read.
+        self.lobby_doors_read = False
+        # 연속으로 실패한 토큰 갱신 수 / Token refreshes failed in a row.
+        self.session_refresh_failures = 0
+        # 도어락 unit 이름과 마지막 상태 / Door lock unit names and last states
+        self.doorlock_units: dict[int, str] = {}
+        self.doorlock_states: dict[int, str] = {}
+        # 외출방범 / away mode: unit 이름과 마지막 상태 ("normal", "unoccupied" ...).
+        self.mode_units: dict[int, str] = {}
+        # 난방 설정 온도 단위. 앱은 기능의 option 을 쓰고 없으면 0.5 지만,
+        # 방별 단지 한 곳의 서버는 23.5 에 result:fail 이라 option 이 없으면 1도로 해요.
+        # Thermostat setpoint step. The app uses the feature's "option" and
+        # falls back to 0.5, but one per-room complex's server answers 23.5 with
+        # result:fail, so without an option we use whole degrees.
+        self.thermostat_step: float | None = None
+        self.mode_states: dict[int, str] = {}
+        # 방마다 따로 읽는 온도조절기의 방 수 (기능 목록의 "division").
+        # 0 이면 예전 방식이에요. Rooms of a per-room thermostat (the
+        # feature list's "division"); 0 means the older layout.
+        self.thermostat_division: int = 0
         # 방별 환기 unit 이름 (상태 조회 응답 그대로). 공식 앱은 이 이름을
         # 그대로 돌려보냅니다. 아직 모르면 "ventil" (앱의 기본값과 같음).
         # Ventilation unit name per room, as the status reply gives it. The
@@ -72,18 +246,23 @@ class CenterAPIv2:
         # use "ventil", which is also the app's own fallback.
         self.ventil_units: dict[int, str] = {}
 
+        # 차량 입출차: 옵션 값과 마지막으로 본 기록 id (HA 저장소에 남겨서
+        # 다시 시작해도 같은 기록을 두 번 내지 않아요).
+        # Car entries: the option and the newest record id seen, kept in HA
+        # storage so a restart never fires the same record twice.
+        car_poll = (entry.options or {}).get(CONF_CAR_POLL, DEFAULT_CAR_POLL)
+        self.car_poll: str = car_poll if car_poll in CAR_POLL_MODES else DEFAULT_CAR_POLL
+        self.car_last_id: int | None = None
+        self.car_reading = False
+        # 아직 이벤트로 내지 않은 기록 (엔티티가 꺼내 가요). 저장소에는 마지막
+        # id 만 둬요. / Records not yet fired; the entity takes them. Storage
+        # keeps only the last id.
+        self.car_queue: deque[dict] = deque(maxlen=50)
+        self.car_loaded = False
+        self.car_unknown_modes: set = set()
+        self.car_store = None
+
         self.features_list: list[dict] = []
-        # 엘리베이터 차량별 마지막 move_info (Serial 기준) 와 화면 번호.
-        # v1.4.22 까지는 메시지마다 사전을 통째로 바꿔서 두 대가 있어도 항상
-        # 1번에만 쓰였고, 2번 층수는 'Unknown' 으로 남았습니다 (이슈 #2).
-        # Last move_info per car (by Serial) and the entity slot each car
-        # owns. Through v1.4.22 the dict was replaced on every message, so
-        # with two cars everything landed on slot 1 and slot 2 stayed
-        # 'Unknown' (issue #2).
-        self.elevator_cars: dict[str, dict] = {}
-        self.elevator_slots: dict[str, int] = {}
-        # 진단용 최근 SSE 메시지 / Recent SSE messages for diagnostics.
-        self.elevator_messages: deque[dict] = deque(maxlen=30)
         # 진단용 최근 서버 요청 (방식, 경로, 상태, 실패 시 응답 앞부분).
         # 예전에는 실패해도 상태 줄만 로그에 남아서 서버가 왜 거절했는지
         # 알 수 없었습니다 (이슈 #8).
@@ -91,6 +270,13 @@ class CenterAPIv2:
         # on failure, the start of the reply). Failures used to log only the
         # status line, so we couldn't see why the server refused (issue #8).
         self.request_events: deque[dict] = deque(maxlen=50)
+        # 1.0 장치별 마지막 응답 (iPark 앱 표와 같은 모양). 1.0 서버는 실패도
+        # HTTP 200 으로 답해서 요청 기록만으로는 어느 장치가 안 되는지 몰라요.
+        # 1.0's last reply per device, shaped like the iPark app's table. The
+        # 1.0 server answers failures with HTTP 200 too, so the request record
+        # alone can't tell which device isn't working.
+        self.v1_status: dict[str, dict[str, Any]] = {}
+        self.v1_bad_reply: dict[str, str] = {}
 
     def _trace_config(self) -> aiohttp.TraceConfig:
         """요청 기록용 aiohttp 추적 / aiohttp tracing that records requests."""
@@ -100,13 +286,25 @@ class CenterAPIv2:
         return trace
 
     def _note_request(self, method: str, url, **fields: Any) -> None:
-        # 쿼리는 남기지 않아요 (v1 로그인은 아이디와 비밀번호를 쿼리로 보냄).
-        # No query string: the v1 login sends the username and password in it.
+        # 쿼리는 unit 만 남겨요 (v1 로그인은 아이디와 비밀번호를 쿼리로 보냄).
+        # unit 은 방별 온도조절기 읽기를 구분해 줘요.
+        # Only the unit query is kept: the v1 login sends the username and
+        # password in the query. unit tells the per-room thermostat reads apart.
+        # 1.0 은 장치를 req_name 과 번호로 고르므로 그것도 남겨요.
+        # 1.0 picks the device by req_name and number, so those stay too.
+        path = url.path
+        kept = "&".join(
+            f"{key}={url.query[key]}"
+            for key in ("unit", "req_name", "req_dev_num", "req_unit_num")
+            if url.query.get(key)
+        )
+        if kept:
+            path += f"?{kept}"
         self.request_events.append({
             "time": datetime.now().isoformat(timespec="seconds"),
             "method": method,
             "host": url.host,
-            "path": url.path,
+            "path": path,
             **fields,
         })
 
@@ -139,13 +337,562 @@ class CenterAPIv2:
         else:
             await self.fetch_feature_list()
         
-        if self.register_elevator:
-            for i in range(1, self.elevator_number + 1):
-                self._elevator_registration(str(i))
+        if self._site_read_pending():
+            await self.fetch_site_features()
+            # 처음 한 번만 여기서 읽고, 그다음은 매시 10분에 읽어요.
+            # Read here once at first; after that, at 10 past each hour.
+            if self.site_energy:
+                await self.fetch_v2_energy()
+        elif self._lobby_read_pending():
+            await self.fetch_lobby_doors()
+
+        # 2분마다 읽는 설정이면 첫 읽기만 여기서 해요.
+        # With 2-minute reads, only the first read happens here.
+        if self.car_poll != CAR_POLL_FAST or not self.car_loaded:
+            await self.fetch_cars()
+
+        if not self.features_list or self._site_read_pending() or self._lobby_read_pending():
+            # 기기 목록이나 단지 기능을 못 읽었으면 1분 뒤 한 번 더 해요.
+            # Feature list or site features unread: try once more in a minute.
+            self._retry_v2_device_status()
+
+        self._register_elevator_buttons()
+
+    def _retry_v2_device_status(self) -> None:
+        """기기 목록 읽기를 1분 뒤 한 번 다시 해요 / Retry the feature list once."""
+        key = "device_status"
+        if key in self.feature_status_retry:
+            return
+
+        async def _reread() -> None:
+            # 못 읽은 것만 다시 읽어요. / Re-read only what failed.
+            if not self.features_list:
+                await self.fetch_feature_list()
+            if self._site_read_pending():
+                await self.fetch_site_features()
+                if self.site_energy:
+                    await self.fetch_v2_energy()
+                self._register_elevator_buttons()
+            elif self._lobby_read_pending():
+                await self.fetch_lobby_doors()
+
+        @callback
+        def _retry(_now) -> None:
+            self.feature_status_retry.pop(key, None)
+            self.hass.async_create_task(_reread())
+
+        self.feature_status_retry[key] = async_call_later(
+            self.hass, FEATURE_STATUS_RETRY_SECONDS, _retry
+        )
+
+    def _register_elevator_buttons(self) -> None:
+        """하향·상향 호출 버튼을 만들어요 / Register the down and up call buttons.
+
+        앱처럼 호출만 있어요. 층수·방향은 관리자용 스트림에만 있었는데 2.0
+        계정으로도 401 이라 v1.4.36 이후 뺐어요. 호출은 엘리베이터와 상관없이
+        같은 요청이라 하향 버튼은 하나예요.
+        Calls only, like the app. Floor and direction came only from the
+        admin stream, which answers 401 even to a 2.0 account, so they were
+        removed after v1.4.36. Every car's call is the same request, so
+        there is one down button.
+        """
+        if self.register_elevator or self.elevator_supported:
+            self.set_device("elevator", 1, "1", False)
             self.set_device("elevator", 1, "up", False)
+
+    @property
+    def elevator_supported(self) -> bool:
+        """단지가 엘리베이터 호출을 지원하는지 / Whether the complex offers calls."""
+        return bool(self.site_categories and "elevator" in self.site_categories)
+
+    def _v2_headers(self) -> dict[str, str]:
+        return {
+            "Content-Type": "application/json",
+            "User-Agent": V2_USER_AGENT,
+            "access-token": self.entry.data[CONF_SESSION]["access-token"],
+        }
+
+    async def fetch_site_features(self) -> None:
+        """단지 부가 기능과 공동현관 목록을 읽어요 / Read extra features and lobby doors.
+
+        공식 앱 홈 화면과 같아요: refs/site 의 additional 에 "elevator" 가
+        있으면 엘리베이터 호출, "onepass" 가 있으면 공동현관 문열기를 보여줘요.
+        Same as the official app's home screen: "elevator" in refs/site
+        additional shows elevator calls, "onepass" shows the lobby doors.
+        """
+        base = self.entry.data[CONF_SESSION][CONF_URL]
+        try:
+            async with self.session.get(
+                f"{base}{V2_SITE_PATH}", headers=self._v2_headers()
+            ) as response:
+                site = await reply_json(response)
+            additional = site.get("additional") or []
+            if isinstance(additional, str):
+                additional = json.loads(additional or "[]")
+            categories = {
+                a["category"] for a in additional
+                if isinstance(a, dict) and a.get("category")
+            }
+            try:
+                energy_kinds = int(site.get("site_energy") or 0)
+            except (TypeError, ValueError):
+                energy_kinds = 0
+        except Exception as ex:
+            self._note_site_read("site", "Could not read the complex's features", ex)
+            return
+        self._note_site_read("site", "Complex features")
+        LOGGER.debug(f"Complex features: {sorted(categories)}")
+        # 공동현관을 못 읽어도 엘리베이터와 에너지는 나와야 해요.
+        # Elevator and energy must not wait on the lobby door list.
+        self.site_energy = max(0, min(energy_kinds, len(V2_ENERGY_KINDS)))
+        self.site_categories = categories
+        if "onepass" in categories:
+            await self.fetch_lobby_doors()
+
+    def _site_read_pending(self) -> bool:
+        """단지 기능을 아직 못 읽었고 백오프 중이 아니면 참.
+        True while the complex features are unread and not backed off."""
+        return self.site_categories is None and self.read_due("site")
+
+    def _lobby_read_pending(self) -> bool:
+        """공동현관이 있는데 목록을 아직 못 읽었으면 참.
+        True while the complex has lobby doors whose list is unread."""
+        return (
+            bool(self.site_categories and "onepass" in self.site_categories)
+            and not self.lobby_doors_read
+            and self.read_due("lobby_doors")
+        )
+
+    def _note_site_read(self, key: str, what: str, ex: Exception | None = None) -> None:
+        """단지 기능·공동현관 읽기 결과를 남겨요 (복구될 때까지 한 번만 경고).
+        Log a site or lobby read: one warning until it recovers, then debug."""
+        self._note_read_result(key, what, ex is None)
+        if ex is None:
+            if key in self.feature_status_failed:
+                self.feature_status_failed.discard(key)
+                LOGGER.info(f"{what}: read recovered")
+            return
+        msg = f"{what}: {why(ex)}"
+        if key in self.feature_status_failed:
+            LOGGER.debug(msg)
+        else:
+            self.feature_status_failed.add(key)
+            LOGGER.warning(msg)
+
+    def _note_failure_once(
+        self, key: str, msg: str, log: Callable = LOGGER.warning
+    ) -> None:
+        """복구될 때까지 한 번만 남겨요 (백오프 없이) / Log once until it
+        recovers, without the never-answered backoff (for timed reads)."""
+        if key in self.feature_status_failed:
+            LOGGER.debug(msg)
+        else:
+            self.feature_status_failed.add(key)
+            log(msg)
+
+    def _note_recovered_once(self, key: str, what: str) -> None:
+        if key in self.feature_status_failed:
+            self.feature_status_failed.discard(key)
+            LOGGER.info(f"{what}: read recovered")
+
+    async def fetch_lobby_doors(self) -> None:
+        """공동현관 목록을 읽어요 / Read the lobby door list."""
+        base = self.entry.data[CONF_SESSION][CONF_URL]
+        try:
+            async with self.session.get(
+                f"{base}{V2_LOBBY_DOORS_PATH}", headers=self._v2_headers()
+            ) as response:
+                doors = await reply_json(response)
+        except Exception as ex:
+            self._note_site_read("lobby_doors", "Could not read the lobby doors", ex)
+            return
+        self._note_site_read("lobby_doors", "Lobby doors")
+        self.lobby_doors_read = True
+        parsed = []
+        for door in doors if isinstance(doors, list) else []:
+            if not isinstance(door, dict) or door.get("id") is None:
+                continue
+            try:
+                parsed.append((int(door.get("lobby_id") or 0), int(door["id"]), door))
+            except (TypeError, ValueError):
+                LOGGER.debug(f"Skipping a lobby door with an odd id: {door}")
+        # 앱처럼 lobby_id 순서예요. / Ordered by lobby_id, as in the app.
+        for _order, door_num, door in sorted(parsed, key=lambda p: p[0]):
+            door_id = str(door["id"])
+            self.lobby_doors[door_id] = door.get("lobby_name") or door_id
+            self.set_device("lobby", door_num, None, False)
+
+    async def fetch_v2_energy(self) -> None:
+        """이번 달 에너지 사용량을 읽어요 / Read this month's energy usage.
+
+        공식 앱의 에너지 화면과 같은 값이에요. 종류마다 우리 집 사용량과
+        같은 평형 평균 (앱의 "동일평균", PYE_AVG), 센서 두 개예요 (iPark 앱
+        방식과 같은 이름). 전기 말고는 단지 평균 (ALL_AVG) 이에요. 이번 달 행이
+        아직 없으면 (월초) 0 이에요. 지난달 값을 이번 달처럼
+        보여 주지 않으려고요. 실패하면 1분 뒤 한 번 더 읽어요.
+
+        The same figures as the official app's energy screen: per kind, this
+        home's usage and the average of same-size homes (the app's
+        "동일평균", PYE_AVG), two sensors (named as on the iPark app route).
+        All but electricity use the complex average (ALL_AVG) instead. When this month's row isn't there yet (start of the
+        month) the sensors show 0, so last month's total never shows as this
+        month's. A failed read is retried once a minute later.
+        """
+        ok = await self._fetch_v2_energy()
+        if ok:
+            return
+        key = "energy"
+        if key in self.feature_status_retry:
+            return
+
+        @callback
+        def _retry(_now) -> None:
+            self.feature_status_retry.pop(key, None)
+            self.hass.async_create_task(self._fetch_v2_energy())
+
+        self.feature_status_retry[key] = async_call_later(
+            self.hass, FEATURE_STATUS_RETRY_SECONDS, _retry
+        )
+
+    async def _fetch_v2_energy(self) -> bool:
+        base = self.entry.data[CONF_SESSION][CONF_URL]
+        try:
+            async with self.session.get(
+                f"{base}{V2_ENERGY_PATH}", headers=self._v2_headers()
+            ) as response:
+                rows = await reply_json(response)
+        except Exception as ex:
+            self._note_failure_once("energy", f"Could not read energy usage: {why(ex)}")
+            return False
+        row = rows[0] if isinstance(rows, list) and rows else rows
+        if not isinstance(row, dict):
+            self._note_failure_once("energy", f"Unexpected energy reply: {str(rows)[:200]}")
+            return False
+        self._note_recovered_once("energy", "Energy usage")
+        now = datetime.now()
+        try:
+            same_month = (
+                int(row.get("ENERGY_YEAR")) == now.year
+                and int(row.get("ENERGY_MONTH")) == now.month
+            )
+        except (TypeError, ValueError):
+            same_month = False
+        if not same_month:
+            # 월초라 이번 달 행이 아직 없어요. 지난달 합계를 이번 달처럼 보여
+            # 주지 않게 0 으로 둬요. / Start of the month, no row yet: show 0
+            # so last month's total doesn't pass for this month's.
+            LOGGER.debug(
+                "No energy row for this month yet: %s-%s",
+                row.get("ENERGY_YEAR"), row.get("ENERGY_MONTH"),
+            )
+            for kind in V2_ENERGY_KINDS[: self.site_energy]:
+                for scope in ("mine", "avg"):
+                    self.set_device("energy", 1, f"{scope}_{kind}", 0.0)
+            return True
+        for n, kind in enumerate(V2_ENERGY_KINDS[: self.site_energy], start=1):
+            # 같은 평형 평균은 정수로만 와서 전기만 써요. 나머지는 소수가 있는
+            # 단지 평균이에요. / The same-size average comes as whole numbers,
+            # so only electricity uses it; the rest use the complex average,
+            # which has decimals.
+            avg = "ALL_AVG" if kind in V2_ENERGY_COMPLEX_AVG_KINDS else "PYE_AVG"
+            for scope, field in (("mine", "ENERGY_USE"), ("avg", avg)):
+                value = row.get(f"{field}{n:02d}")
+                if isinstance(value, (int, float)):
+                    self.set_device("energy", 1, f"{scope}_{kind}", float(value))
+        return True
+
+    def _car_unique_id(self) -> str:
+        """차량 이벤트 엔티티의 unique_id (initial_device 와 같은 규칙).
+        The car event entity's unique_id, by the same rule as initial_device."""
+        return f"{BRAND_PREFIX}_car_1-{self.get_short_hash(self.hub_id)}"
+
+    def _car_reads_wanted(self) -> bool:
+        """옵션이 끄기가 아니고 엔티티를 비활성화하지 않았으면 참.
+        True unless the option is off or the entity is disabled in HA."""
+        if self.car_poll == CAR_POLL_OFF:
+            return False
+        registry = er.async_get(self.hass)
+        entity_id = registry.async_get_entity_id("event", DOMAIN, self._car_unique_id())
+        entry = registry.async_get(entity_id) if entity_id else None
+        return not (entry and entry.disabled)
+
+    async def read_cars_fast(self, _now=None) -> None:
+        """2분 타이머 / The 2-minute timer."""
+        await self.fetch_cars()
+
+    async def fetch_cars(self) -> None:
+        """차량 입출차 기록을 읽어요 / Read the car entry records.
+
+        공식 앱의 입출차 조회와 같은 목록이에요. 새 기록마다 이벤트를 하나씩,
+        오래된 것부터 내요. 차량 번호는 이벤트에만 담고 로그에는 남기지 않아요.
+        목록을 못 읽으면 (기능이 없는 단지) 다른 읽기와 같이 백오프해요.
+        The same list as the official app's car history. Each new record
+        fires one event, oldest first. The plate goes only into the event,
+        never into the log. A complex without the feature backs off like
+        any other failed read.
+        """
+        key = "cars"
+        if self.car_reading or not self._car_reads_wanted() or not self.read_due(key):
+            return
+        self.car_reading = True
+        try:
+            await self._fetch_cars(key)
+        finally:
+            self.car_reading = False
+
+    async def _fetch_cars(self, key: str) -> None:
+        base = self.entry.data[CONF_SESSION][CONF_URL]
+        limit = CAR_FAST_LIMIT if self.car_poll == CAR_POLL_FAST else CAR_REGULAR_LIMIT
+        try:
+            async with self.session.get(
+                f"{base}{V2_CARS_PATH}?skip=0&limit={limit}", headers=self._v2_headers()
+            ) as response:
+                rows = await reply_json(response)
+            # 기록이 하나면 목록 대신 객체 하나로 올 수 있어요 (공식 앱도 감싸요).
+            # One record can come as a single object, not a list; the official
+            # app wraps it too.
+            if isinstance(rows, dict) and "id" in rows:
+                rows = [rows]
+            if not isinstance(rows, list):
+                raise ValueError(f"not a list ({type(rows).__name__})")
+        except Exception as ex:
+            self._note_site_read(key, "Could not read the car entries", ex)
+            return
+        self._note_site_read(key, "Car entries")
+        records = []
+        for row in rows:
+            try:
+                records.append((int(row["id"]), row))
+            except (TypeError, ValueError, KeyError):
+                LOGGER.debug("Skipping a car record without an id")
+        records.sort(key=lambda r: r[0])
+        if not self.car_loaded:
+            self.car_last_id = await self._car_load_last_id()
+            self.car_loaded = True
+        # 처음이면 목록 전체를, 그다음에는 마지막으로 본 것보다 새 기록만 내요.
+        # HA 가 꺼져 있던 동안의 기록도 다시 켜면 채워져요.
+        # The first time, the whole list; after that, only records newer than
+        # the last one seen, so entries made while HA was off are filled in.
+        # 엔티티는 가장 최근 기록으로 만들어요. 새 기록이 없어도 다시 시작한
+        # 뒤 엔티티가 생겨야 하니까요. 이벤트는 새 기록만 내요.
+        # The entity is backed by the newest record, so it exists after a
+        # restart even with nothing new; only new records fire events.
+        shown = None
+        for rid, row in records:
+            new = self.car_last_id is None or rid > self.car_last_id
+            record = self._car_record(rid, row)
+            if record is None:
+                # 다른 단지가 앱 표에 없는 값을 쓰면 알 수 있게 한 번 남겨요.
+                # Logged once per value, so a complex using a value missing
+                # from the app's table shows up in a report.
+                mode = row.get("car_mode")
+                if new and mode not in self.car_unknown_modes:
+                    self.car_unknown_modes.add(mode)
+                    LOGGER.warning(
+                        f"Car record {rid} skipped: unknown car_mode {mode!r} "
+                        f"(known: {', '.join(V2_CAR_EVENTS)})"
+                    )
+                continue
+            shown = record
+            if new:
+                LOGGER.debug(f"Car record {rid}: {record['event']}")
+                self.car_queue.append(record)
+        newest = records[-1][0] if records else 0
+        if self.car_last_id is None or newest > self.car_last_id:
+            self.car_last_id = newest
+            self._car_save_last_id(newest)
+        if shown:
+            self.set_device("car", 1, None, shown)
+
+    def _car_storage(self):
+        if self.car_store is None:
+            from homeassistant.helpers.storage import Store
+
+            self.car_store = Store(self.hass, 1, f"{DOMAIN}.cars.{self.entry.entry_id}")
+        return self.car_store
+
+    async def _car_load_last_id(self) -> int | None:
+        """저장한 마지막 기록 id / The last record id saved, None the first time."""
+        try:
+            data = await self._car_storage().async_load()
+        except Exception as ex:  # noqa: BLE001
+            LOGGER.warning(
+                f"Could not load the saved car record id, so recent car entries "
+                f"may show again: {why(ex)}"
+            )
+            return None
+        value = data.get("last_id") if isinstance(data, dict) else None
+        return value if isinstance(value, int) else None
+
+    def _car_save_last_id(self, last_id: int) -> None:
+        self._car_storage().async_delay_save(lambda: {"last_id": last_id}, 5)
+
+    @staticmethod
+    def _car_record(rid: int, row: dict) -> dict | None:
+        """기록 한 줄을 이벤트 내용으로 / One record as event data (None if unknown)."""
+        event = V2_CAR_EVENTS.get(str(row.get("car_mode")))
+        if event is None:
+            return None
+        return {
+            "id": rid,
+            "event": event,
+            "plate": row.get("car_num"),
+            "location": row.get("park_loca"),
+            "time": row.get("created_at"),
+        }
+
+    async def open_lobby_door(self, door_id: int) -> None:
+        """공동현관 문을 열어요 / Open a lobby door, as the app does."""
+        base = self.entry.data[CONF_SESSION][CONF_URL]
+        alias = self.entry.data[CONF_SESSION].get("alias") or V2_DEVICE_ALIAS
+        name = self.lobby_doors.get(str(door_id), door_id)
+        try:
+            async with self.session.post(
+                f"{base}{V2_LOBBY_DOORS_PATH}/{door_id}/apply",
+                headers=self._v2_headers(),
+                json={"appname": V2_LOBBY_APP_NAME, "alias": alias},
+            ) as response:
+                resp = await reply_json(response)
+        except Exception as ex:
+            # 앱: "로비폰으로부터 응답이 없습니다." / The app: no reply from the lobby phone.
+            LOGGER.error(f"Lobby door {name}: no reply from the lobby phone ({why(ex)})")
+            return
+        if isinstance(resp, dict) and resp.get("result") == "fail":
+            LOGGER.error(f"Lobby door {name}: the server could not open it: {resp}")
+        else:
+            LOGGER.info(f"Lobby door {name} opened")
     
+    async def lock_doorlock(self, room_id: int) -> None:
+        """도어락을 잠가요 / Lock the door lock, as the app does.
+
+        공식 앱은 열려 있을 때만 {"unit": "1", "state": "close"} 를 보내고,
+        2.5초 간격으로 5번까지 보내요. 잠겨 있으면 "닫기 기능만 제공" 알림만
+        띄워요. 여기서는 잠긴 게 확인되면 멈춰요.
+        The official app sends {"unit": "1", "state": "close"} only while the
+        lock is open, up to 5 times 2.5 s apart. When it's already locked it
+        only shows the "closing only" alert. Here we stop once it reads locked.
+        """
+        url = (
+            f"{self.entry.data[CONF_SESSION][CONF_URL]}"
+            f"/v2/api/features/doorlock/{room_id}/apply"
+        )
+        await self.fetch_feature_status("doorlock", room_id)
+        state = self.doorlock_states.get(room_id)
+        if state != "open":
+            LOGGER.info(f"Door lock not locked again: it reads {state!r}, not open")
+            return
+        data = {"unit": self.doorlock_units.get(room_id, "1"), "state": "close"}
+        for _ in range(5):
+            try:
+                async with self.session.put(
+                    url=url, headers=self._v2_headers(), json=data
+                ) as response:
+                    resp = await reply_json(response)
+                LOGGER.debug(f"Door lock close sent: {resp}")
+            except Exception as ex:
+                LOGGER.error(f"Error locking the door lock: {why(ex)}")
+            await asyncio.sleep(2.5)
+            await self.fetch_feature_status("doorlock", room_id)
+            if self.doorlock_states.get(room_id) != "open":
+                LOGGER.info("Door lock locked")
+                return
+        LOGGER.warning("Door lock still reads open after 5 lock commands")
+
+    async def set_away_mode(self, room_id: int) -> None:
+        """외출방범을 켜요 / Turn on away mode, as the app does.
+
+        공식 앱은 "normal" (방범해제) 일 때만 {"unit": unit, "state":
+        "unoccupied"} 를 보내요. 이미 켜져 있으면 알림만 띄워요. 끄기는
+        월패드에서 해요.
+        The official app sends {"unit": unit, "state": "unoccupied"} only
+        while the state is "normal" (off); when it's already set it only
+        shows an alert. Clearing it is done at the wallpad.
+        """
+        await self.fetch_feature_status("mode", room_id)
+        state = self.mode_states.get(room_id)
+        if state != "normal":
+            LOGGER.info(f"Away mode not set: it reads {state!r}, not normal")
+            return
+        url = (
+            f"{self.entry.data[CONF_SESSION][CONF_URL]}"
+            f"/v2/api/features/mode/{room_id}/apply"
+        )
+        data = {"unit": self.mode_units.get(room_id, "null"), "state": "unoccupied"}
+        try:
+            async with self.session.put(
+                url=url, headers=self._v2_headers(), json=data
+            ) as response:
+                resp = await reply_json(response)
+            LOGGER.debug(f"Away mode set sent: {resp}")
+        except Exception as ex:
+            LOGGER.error(f"Error setting away mode: {why(ex)}")
+            return
+        await asyncio.sleep(2.5)
+        await self.fetch_feature_status("mode", room_id)
+        if self.mode_states.get(room_id) == "normal":
+            LOGGER.warning(f"Away mode still reads normal after the command: {resp}")
+        else:
+            LOGGER.info("Away mode set")
+
+    async def _v2_account_refresh_session(self, args=None) -> None:
+        """아이디/비밀번호로 토큰을 새로 받아요 / Renew the token with ID and password."""
+        data = self.entry.data
+        try:
+            resp, error = await v2_account_login(
+                self.session,
+                data[CONF_V2_ACCOUNT_URL],
+                data[CONF_V2_ACCOUNT_ID],
+                data[CONF_V2_ACCOUNT_PASSWORD],
+            )
+        except Exception as ex:
+            self._session_refresh_failed(why(ex))
+            return
+        if error:
+            self._session_refresh_failed(str(error[1]))
+            return
+        if self.session_refresh_failures:
+            LOGGER.info("Session refresh recovered (ID/password login)")
+        self.session_refresh_failures = 0
+        LOGGER.debug("Session refreshed (ID/password login)")
+        if isinstance(args, datetime):
+            self.last_sess_refresh = datetime.now()
+        self.hass.config_entries.async_update_entry(
+            entry=self.entry, data={**data, CONF_SESSION: resp},
+        )
+
+    def _session_refresh_failed(self, reason: str) -> None:
+        """토큰 갱신이 실패하면 곧 다시 해요 / Retry a failed token refresh soon.
+
+        토큰은 60분짜리라 다음 50분 갱신까지 기다리면 40분쯤 로그아웃 상태예요.
+        1분 뒤, 그다음은 5분마다 다시 해요. 오류는 복구될 때까지 한 번만 남겨요.
+        The token lasts 60 min, so waiting for the next 50 min refresh would
+        leave us logged out for about 40 min. Retry in 1 min, then every
+        5 min; one error until it recovers.
+        """
+        self.session_refresh_failures += 1
+        delay = (
+            FEATURE_STATUS_RETRY_SECONDS if self.session_refresh_failures == 1
+            else SESSION_REFRESH_RETRY_SECONDS
+        )
+        (LOGGER.error if self.session_refresh_failures == 1 else LOGGER.debug)(
+            f"Session refresh failed, retrying in {delay} s: {reason}"
+        )
+        key = "session"
+        if key in self.feature_status_retry:
+            return
+
+        @callback
+        def _retry(_now) -> None:
+            self.feature_status_retry.pop(key, None)
+            self.hass.async_create_task(self._v2_account_refresh_session())
+
+        self.feature_status_retry[key] = async_call_later(self.hass, delay, _retry)
+
     async def _v2_refresh_session(self, args=None):
         """Refresh session for v2 API."""
+        if CONF_V2_ACCOUNT_ID in self.entry.data:
+            await self._v2_account_refresh_session(args)
+            return
         url = V2_LOGIN_URL
         # 공식 앱처럼 X-API-KEY 와 본문 "V2" 를 보내요 (#11, #12).
         # Send X-API-KEY and the "V2" body like the official app (#11, #12).
@@ -160,7 +907,7 @@ class CenterAPIv2:
             async with self.session.post(
                 url=url, headers=headers, data=V2_LOGIN_BODY, timeout=5
             ) as response:
-                resp = await response.json()
+                resp = await response.json(content_type=None)
 
                 if response.status != 200:
                     LOGGER.error(f"Login failed: {response.status} {resp}")
@@ -178,210 +925,89 @@ class CenterAPIv2:
                 )
                 await asyncio.sleep(1)
         except Exception as ex:
-            LOGGER.error(f"Exception during session refresh: {type(ex).__name__}: {ex}")
+            LOGGER.error(f"Exception during session refresh: {why(ex)}")
 
     async def elevator_call_request(self, direction: str = "down"):
         """Send elevator call request ("down" or "up").
 
         공식 앱(아이파크 스마트홈2.0, com.mobiletalk.valley 1.5.4)처럼
-        /v2/api/elevator/down 을 access-token 만으로 불러요. 예전에 쓰던
-        /v2/admin/elevators/home/apply 는 2026-11-13 무렵부터 hdc-smart.com
-        단지 서버에서 401 이 나요 (이슈 #8, #9, #10). 앱 경로가 안 되는
-        서버를 위해 예전 경로를 뒤에 시도해요.
-        Call /v2/api/elevator/down with only access-token, as the official
-        app does. The old /v2/admin/elevators/home/apply answers 401 on
-        hdc-smart.com complex servers since about 2026-11-13 (issues #8, #9,
-        #10). The old path is still tried after it for servers where the
-        app path fails.
+        /v2/api/elevator/{down|up} 을 access-token 만으로 불러요. 예전에 쓰던
+        관리자 경로 /v2/admin/elevators/home/apply 는 2026-11-13 무렵부터
+        401 이 나서 (이슈 #8, #9, #10) v1.4.36 이후 뺐어요.
+        Call /v2/api/elevator/{down|up} with only access-token, as the
+        official app does. The old admin path /v2/admin/elevators/home/apply
+        has answered 401 since about 2026-11-13 (issues #8, #9, #10) and was
+        removed after v1.4.36.
         """
         base = self.entry.data[CONF_SESSION][CONF_URL]
-        token = self.entry.data[CONF_SESSION]["access-token"]
-        app_call = (
-            f"{base}/v2/api/elevator/{direction}",
-            {"Content-Type": "application/json", "access-token": token, "User-Agent": V2_USER_AGENT},
-            {"data": direction},
-        )
-        admin_call = (
-            f"{base}/v2/admin/elevators/home/apply",
-            {
-                "Content-Type": "application/json",
-                "Authorization": self.entry.data[CONF_UUID],
-                "access-token": token,
-                "User-Agent": V2_USER_AGENT,
-            },
-            {"json": {"address": self.entry.data.get(CONF_IP_ADDRESS), "direction": direction}},
-        )
-
-        errors = []
-        for url, headers, body in (app_call, admin_call):
-            try:
-                async with self.session.post(url=url, headers=headers, **body) as response:
-                    if response.status != 200:
-                        errors.append(f"{url.removeprefix(base)} {response.status}")
-                        continue
-                    resp = await response.json(content_type=None)
-                    if self.result_after_request(resp) == "ok":
-                        LOGGER.info(f"Elevator call successful via {url.removeprefix(base)}")
-                        self.hass.create_task(self.fetch_elevator_status())
-                        return
-                    # 거절되면 다음 경로를 시도해요. 예전 경로만 받는 서버가
-                    # 있을 수 있어요. If refused, try the next path; some
-                    # servers may accept only the old one.
-                    errors.append(f"{url.removeprefix(base)} refused: {resp}")
-            except Exception as ex:
-                errors.append(f"{url.removeprefix(base)} {type(ex).__name__}: {ex}")
-        LOGGER.error(f"Error requesting elevator command: {'; '.join(errors)}")
-
-    async def fetch_elevator_status(self):
-        """Fetch and process elevator status updates."""
-        url = f"{self.entry.data[CONF_SESSION][CONF_URL]}/v2/admin/elevators/sse"
-        # 예전에는 헤더 없이 요청했어요 (이슈 #8). Used to send no headers (issue #8).
+        path = f"/v2/api/elevator/{direction}"
         headers = {
-            "Authorization": self.entry.data[CONF_UUID],
+            "Content-Type": "application/json",
             "access-token": self.entry.data[CONF_SESSION]["access-token"],
             "User-Agent": V2_USER_AGENT,
-            "Accept": "text/event-stream",
         }
         try:
-            async with self.session.get(url, headers=headers) as response:
-                if response.status == 200 and self.elevator_sse_refused:
-                    # 다시 받아 주면 센서를 되살려요 (일시적인 거부일 수 있어요).
-                    # Accepted again: bring the sensors back (the refusal may
-                    # have been temporary).
-                    self.elevator_sse_refused = False
-                    self._refresh_elevator_sensors()
-                if response.status != 200:
-                    # 공식 앱에는 층수 표시가 없고 이 관리자용 스트림만 층수를
-                    # 줘요. hdc-smart.com 단지 서버는 여기에 401 을 줘요. 호출은
-                    # 그대로 되고 층수·방향 센서만 비어 있어요. 한 번만 알려요.
-                    # The official app shows no floor; only this admin stream
-                    # has it, and hdc-smart.com servers answer it with 401. The
-                    # call still works; only floor/direction stay empty. Warn once.
-                    if not self.elevator_sse_warned:
-                        self.elevator_sse_warned = True
-                        LOGGER.warning(
-                            f"Elevator floor updates unavailable on this server "
-                            f"({response.status}); the call itself still works"
-                        )
-                    # 층수·방향 센서를 '사용 불가' 로 표시해요. 계속 '-' 로
-                    # 남아 있으면 고장처럼 보여요.
-                    # Show floor/direction as unavailable; a '-' that never
-                    # changes looks like a fault.
-                    if not self.elevator_sse_refused:
-                        self.elevator_sse_refused = True
-                        self._refresh_elevator_sensors()
-                    return
-                
-                async for line in response.content:
-                    if line.startswith(b"data:"):
-                        message = line.decode('utf-8').strip("data:").strip()
-                        parsed = json.loads(message)
-                        self._note_elevator_message(parsed)
-                        if parsed.get("address") == self.register_elevator:
-                            LOGGER.debug(f"Received message - elevator: {message}")
-                            await self.handle_message_info(message)
-                    if self.elevator_arrived:
-                        self.elevator_arrived = False
-                        break
+            async with self.session.post(url=f"{base}{path}", headers=headers, data=direction) as response:
+                resp = await reply_json(response)
+                if self.result_after_request(resp) == "ok":
+                    LOGGER.info(f"Elevator call successful via {path}")
+                else:
+                    LOGGER.error(f"Error requesting elevator command: {path} refused: {resp}")
         except Exception as ex:
-            LOGGER.error(f"Fetch elevator status error occurred: {ex}")
-
-    def _refresh_elevator_sensors(self) -> None:
-        """층수·방향 센서 상태를 다시 알려요 / Re-publish floor/direction sensors."""
-        for dev_id, dev in self.devices.items():
-            if dev_id.startswith(f"{BRAND_PREFIX}_elevator_1_") and (
-                "_floor_" in dev_id or "_direction_" in dev_id
-            ):
-                dev.update_callbacks()
-
-    def _note_elevator_message(self, data: dict) -> None:
-        """진단용으로 SSE 메시지를 남깁니다 / Keep an SSE message for diagnostics.
-
-        address 값은 남기지 않고 우리 세대와 같은지만 기록합니다.
-        The address itself is dropped; only whether it matches ours is kept.
-        """
-        if not isinstance(data, dict):
-            return
-        note = {k: v for k, v in data.items() if k != "address"}
-        note["address_matches"] = data.get("address") == self.register_elevator
-        note["time"] = datetime.now().isoformat(timespec="seconds")
-        self.elevator_messages.append(note)
-
-    def _elevator_slot(self, serial: str) -> int | None:
-        """차량 Serial 에 고정 화면 번호를 줍니다 / Give a car a fixed slot.
-
-        처음 보인 순서대로 1, 2, ... 를 주고 계속 유지합니다. 설정한
-        엘리베이터 수보다 많으면 None 입니다.
-        Slots are handed out in the order cars first appear and kept from
-        then on. None once more cars appear than were configured.
-        """
-        if serial in self.elevator_slots:
-            return self.elevator_slots[serial]
-        if len(self.elevator_slots) >= self.elevator_number:
-            return None
-        slot = len(self.elevator_slots) + 1
-        self.elevator_slots[serial] = slot
-        return slot
-
-    async def handle_message_info(self, message: str):
-        """Process elevator message information."""
-        data = json.loads(message)
-
-        if "move_info" in data:
-            move_info = data["move_info"]
-            serial = str(move_info.get("Serial", ""))
-            self.elevator_cars[serial] = move_info
-            slot = self._elevator_slot(serial)
-            LOGGER.debug("Elevator data: %s (slot %s)", self.elevator_cars, slot)
-            if slot is None:
-                LOGGER.debug(
-                    "Elevator %s ignored: more cars than elevator_number=%d",
-                    serial, self.elevator_number,
-                )
-                return
-            floor = move_info.get("Floor", "-")
-            move_dir = str(move_info.get("MoveDir", "")).capitalize()
-            self.set_device("elevator", 1, f"floor_{slot}", floor)
-            self.set_device("elevator", 1, f"direction_{slot}", move_dir)
-        else:
-            # 도착 / Arrival: show each car's last floor, then reset.
-            last_floor = {
-                slot: self.elevator_cars.get(serial, {}).get("Floor", "-")
-                for serial, slot in self.elevator_slots.items()
-            }
-            for idx in range(1, self.elevator_number + 1):
-                self.set_device("elevator", 1, f"floor_{idx}", last_floor.get(idx, "-"))
-                self.set_device("elevator", 1, f"direction_{idx}", "Arrival")
-            await asyncio.sleep(2)
-            for idx in range(1, self.elevator_number + 1):
-                self.set_device("elevator", 1, f"floor_{idx}", "-")
-                self.set_device("elevator", 1, f"direction_{idx}", "Idle")
-            self.elevator_cars.clear()
-            self.elevator_arrived = True
+            LOGGER.error(f"Error requesting elevator command: {path} {why(ex)}")
 
     def diagnostics_snapshot(self) -> dict:
         """진단과 문제 신고용 상태 / State for diagnostics and problem reports."""
+        if self.version == SMART_HOME_1:
+            # 1.0 에는 차량, 엘리베이터, 단지 기능, 방 온도 센서가 없어요.
+            # 1.0 has no cars, elevator, complex features or room sensors.
+            return {
+                "kind": "center",
+                "version": self.version,
+                "status": {k: dict(v) for k, v in self.v1_status.items()},
+                "last_bad_reply": dict(self.v1_bad_reply),
+                "events": list(self.request_events),
+                "devices": len(getattr(self, "devices", {}) or {}),
+            }
         return {
             "kind": "center",
             "version": getattr(self, "version", None),
             "features": [
-                {"name": f.get("name"), "quantity": f.get("quantity")}
+                {"name": f.get("name"), "quantity": f.get("quantity"),
+                 **({"division": f["division"]} if f.get("division") else {})}
                 for f in self.features_list
                 if isinstance(f, dict)
             ],
-            "elevator_number": self.elevator_number,
             "elevator_registered": bool(self.register_elevator),
-            "elevator_slots": dict(self.elevator_slots),
-            "elevator_cars": dict(self.elevator_cars),
-            "elevator_messages": list(self.elevator_messages),
+            "site_features": sorted(self.site_categories or []),
+            "lobby_doors": len(self.lobby_doors),
+            "reads_backed_off": sorted(self.read_next_try),
+            "cars": {
+                "poll": str(self.car_poll),
+                "last_id": self.car_last_id,
+                "queued": len(self.car_queue),
+            },
+            "thermostat": {
+                "step": self.thermostat_step,
+                "ignored_rows": sorted(self.thermostat_ignored),
+            },
+            "session_refresh_failures": self.session_refresh_failures,
+            "room_sensors": {str(k): v for k, v in self.room_sensors.items()},
             "events": list(self.request_events),
             "devices": len(getattr(self, "devices", {}) or {}),
         }
 
     async def request_feature_command(
-        self, device_type: str, room_id: int, unit: str, value: dict | str
+        self, device_type: str, room_id: int, unit: str, value: dict | str,
+        pulse: bool = False,
     ):
-        """Send feature command request."""
+        """Send feature command request.
+
+        pulse 는 듀티 사이클이 보내는 켜기/끄기예요. 로그는 debug 로만 남기고
+        바로 다시 읽지 않아요 (듀티 사이클 방은 어차피 5분마다 읽어요).
+        pulse marks a duty-cycle on/off: logged at debug only and not read
+        back at once (duty-cycled rooms are read every 5 min anyway).
+        """
         url = f"{self.entry.data[CONF_SESSION][CONF_URL]}/v2/api/features/{device_type}/{room_id}/apply"
         headers = {
             "Content-Type": "application/json",
@@ -404,23 +1030,163 @@ class CenterAPIv2:
             data = {"unit": unit, "state": value, "mode": ""}
         if device_type == "smartlight":
             data.update({"unit": unit[-1], **value})
+        refresh_unit = None
+        if device_type == "thermostat" and self.thermostat_division:
+            # 공식 앱: thermostat/1 에 {"unit": "room3", "state": "on/23"}.
+            # 온도는 설정 단위로 맞춰 "23" 처럼 보내요 (option 이 0.5 면 "23.5").
+            # The official app: {"unit": "room3", "state": "on/23"} to
+            # thermostat/1, the temperature rounded to the step ("23", or
+            # "23.5" when the option is 0.5).
+            parts = str(value).split("/")
+            if parts[0] not in ("on", "off"):
+                # 프리셋은 온도만 보내요: 켜고 그 온도로. / Presets send only
+                # a temperature: turn on at that temperature.
+                parts = ["on", parts[0]]
+            state = parts[0]
+            if len(parts) > 1:
+                step = self.thermostat_step or 1.0
+                try:
+                    target = float(parts[1])
+                except ValueError:
+                    # 설정 온도를 아직 모르면 ("on/None") 보내지 않아요.
+                    # No setpoint known yet ("on/None"): send nothing.
+                    LOGGER.warning(
+                        f"Not setting thermostat room {room_id}: no target temperature ({value})"
+                    )
+                    return
+                # 반올림 (짝수 쪽이 아니라 위로). / Round half up, not to even.
+                temp = int(target / step + 0.5) * step
+                state = f"{state}/{temp:g}"
+            refresh_unit = f"room{room_id}"
+            data = {"unit": refresh_unit, "state": state}
+            room_id = 1
+            url = f"{self.entry.data[CONF_SESSION][CONF_URL]}/v2/api/features/thermostat/1/apply"
 
         try:
             async with self.session.put(url=url, headers=headers, json=data) as response:
-                response.raise_for_status()
-                resp = await response.json()
+                resp = await reply_json(response)
                 result_status = self.result_after_request(resp)
 
-                if response.status == 200 and result_status == "ok":
-                    LOGGER.info(f"{device_type} in room {room_id} set to {unit}={value}.")
-                    await self.fetch_feature_status(device_type, room_id)
+                if response.status == 200 and result_status == "ok" and pulse:
+                    LOGGER.debug(f"Duty cycle: {data['unit']}={data['state']}")
+                elif response.status == 200 and result_status == "ok":
+                    LOGGER.info(f"{device_type} in room {room_id} set to {data['unit']}={data['state']}.")
+                    await self.fetch_feature_status(device_type, room_id, refresh_unit)
+                    if device_type == "thermostat":
+                        # HA 에서 바꾼 방은 5분 뒤 다시 읽어요 (iPark 앱 방식과 같아요).
+                        # A room changed from HA is read again in 5 min
+                        # (as on the iPark app route).
+                        key = self._read_key(device_type, room_id, refresh_unit)
+                        self.thermostat_next[key] = min(
+                            self.thermostat_next.get(key, 0.0),
+                            time.monotonic() + THERMOSTAT_POLL_SECONDS,
+                        )
                 else:
-                    LOGGER.warning(f"Failed to set {device_type} in room {room_id}. Response: {resp}")
+                    LOGGER.warning(
+                        f"Failed to set {device_type} in room {room_id} to "
+                        f"{data['unit']}={data['state']}. Response: {resp}"
+                    )
         except Exception as ex:
-            LOGGER.error(f"Error setting {device_type} in room {room_id}: {ex}")
+            LOGGER.error(
+                f"Error setting {device_type} in room {room_id} to "
+                f"{data['unit']}={data['state']}: {why(ex)}"
+            )
 
-    async def fetch_feature_status(self, feature_name: str, room_id: int):
-        """Fetch status of a specific feature."""
+    async def fetch_feature_status(
+        self, feature_name: str, room_id: int, unit: str | None = None
+    ):
+        """Fetch status of a specific feature (one unit of it, if given)."""
+        if not await self._fetch_feature_status(feature_name, room_id, unit):
+            if self._read_key(feature_name, room_id, unit) not in self.read_next_try:
+                self._retry_feature_status(feature_name, room_id, unit)
+
+    @staticmethod
+    def _read_key(feature_name: str, room_id: int, unit: str | None) -> str:
+        return f"{feature_name}/{room_id}" + (f"/{unit}" if unit else "")
+
+    def read_due(self, key: str) -> bool:
+        """백오프 중이 아니면 참 / True unless the read is backed off."""
+        return time.monotonic() >= self.read_next_try.get(key, 0.0)
+
+    def _note_read_result(self, key: str, feature_name: str, ok: bool) -> None:
+        """읽기 결과로 백오프를 정해요 / Update the backoff from a read's result."""
+        if ok:
+            self.read_ever_ok.add(key)
+            self.read_fail_streak.pop(key, None)
+            if self.read_next_try.pop(key, None) is not None:
+                LOGGER.info(f"{feature_name} ({key}) answered, back to normal reads")
+            return
+        if key in self.read_ever_ok:
+            return
+        streak = self.read_fail_streak.get(key, 0) + 1
+        self.read_fail_streak[key] = streak
+        if streak < READ_BACKOFF_THRESHOLD:
+            return
+        first = key not in self.read_next_try
+        self.read_next_try[key] = time.monotonic() + READ_BACKOFF_SECONDS
+        (LOGGER.info if first else LOGGER.debug)(
+            f"{feature_name} ({key}) has never answered ({streak} failed reads), "
+            f"reading it once every {READ_BACKOFF_SECONDS // 60} min from now on"
+        )
+
+    def _retry_feature_status(
+        self, feature_name: str, room_id: int, unit: str | None
+    ) -> None:
+        """실패한 읽기를 1분 뒤 한 번 다시 해요 / Retry a failed read once, a minute later."""
+        key = self._read_key(feature_name, room_id, unit)
+        if key in self.feature_status_retry:
+            return
+
+        @callback
+        def _retry(_now) -> None:
+            self.feature_status_retry.pop(key, None)
+            self.hass.async_create_task(
+                self._fetch_feature_status(feature_name, room_id, unit, retry=True)
+            )
+
+        self.feature_status_retry[key] = async_call_later(
+            self.hass, FEATURE_STATUS_RETRY_SECONDS, _retry
+        )
+
+    def _note_read_failure(
+        self, key: str, feature_name: str, reason: str, retry: bool
+    ) -> None:
+        """읽기 실패를 남겨요 / Log a failed read.
+
+        첫 실패는 1분 뒤 다시 읽는다고만 남겨요 (시작 직후 흔해요). 다시 읽어도
+        실패하면 오류 하나, 복구될 때까지 나머지는 debug 예요.
+        The first failure only says it will retry in a minute (common right
+        after startup). If the retry fails too, one error; everything after
+        that is debug until it recovers.
+        """
+        if key in self.feature_status_failed or (
+            not retry and key in self.feature_status_retry
+        ):
+            LOGGER.debug(f"Still failing to get {feature_name} status ({key}): {reason}")
+        elif retry:
+            self.feature_status_failed.add(key)
+            LOGGER.error(
+                f"Failed to get {feature_name} status ({key}), "
+                f"also on the retry a minute later: {reason}"
+            )
+        else:
+            LOGGER.info(
+                f"Couldn't read {feature_name} status ({key}), "
+                f"retrying in {FEATURE_STATUS_RETRY_SECONDS} s: {reason}"
+            )
+
+    async def _fetch_feature_status(
+        self, feature_name: str, room_id: int, unit: str | None = None,
+        retry: bool = False,
+    ) -> bool:
+        """Read one feature's status; False if the read failed."""
+        ok = await self._read_feature_status(feature_name, room_id, unit, retry)
+        self._note_read_result(self._read_key(feature_name, room_id, unit), feature_name, ok)
+        return ok
+
+    async def _read_feature_status(
+        self, feature_name: str, room_id: int, unit: str | None, retry: bool
+    ) -> bool:
         url = f"{self.entry.data[CONF_SESSION][CONF_URL]}/v2/api/features/{feature_name}/{room_id}/apply"
         headers = {
             "Content-Type": "application/json",
@@ -428,14 +1194,33 @@ class CenterAPIv2:
             "access-token": self.entry.data[CONF_SESSION]["access-token"],
         }
         
+        ok = False
+        key = self._read_key(feature_name, room_id, unit)
         try:
-            async with self.session.get(url=url, headers=headers) as response:
-                response.raise_for_status()
-                resp = await response.json()
+            params = {"unit": unit} if unit else None
+            async with self.session.get(url=url, headers=headers, params=params) as response:
+                if response.status >= 400:
+                    # 상태 줄만으로는 이유를 알 수 없어서 서버가 보낸 본문을 남겨요
+                    # (예: 월패드 연결 시간 초과). The status line alone says
+                    # nothing; the body does (e.g. a timeout reaching the wallpad).
+                    body = (await response.text(errors="replace")).strip()[:200]
+                    self._note_read_failure(
+                        key, feature_name,
+                        f"HTTP {response.status} from the complex server: {body}",
+                        retry,
+                    )
+                    return False
+                resp = await response.json(content_type=None)
                 result_status = self.result_after_request(resp)
 
                 if response.status == 200 and result_status == "ok":
+                    if key in self.feature_status_failed:
+                        self.feature_status_failed.discard(key)
+                        LOGGER.info(f"{feature_name} status read recovered ({key})")
+                    elif retry:
+                        LOGGER.debug(f"{feature_name} status read on the retry ({key})")
                     LOGGER.debug(f"Fetched feature status: {resp}")
+                    ok = True
                     if feature_name == "smartlight":
                         units = [
                             unit for map in resp["map"]
@@ -468,32 +1253,306 @@ class CenterAPIv2:
 
                         if feature_name in ["light", "smartlight", "livinglight", "gas", "doorlock"]:
                             self._parse_common_status(feature_name, room_id, unit_last, unit_state)
+                        if feature_name == "doorlock":
+                            self.doorlock_units[room_id] = unit["unit"]
+                            self.doorlock_states[room_id] = unit_state
+                        if feature_name == "mode":
+                            # 서버 상태 그대로 둬요: "normal" (해제), "unoccupied"
+                            # (외출방범), "occupied" (재택방범). 알람 패널이 바꿔 보여요.
+                            # Kept as the server says it: "normal" (off),
+                            # "unoccupied" (away), "occupied" (at-home
+                            # security). The alarm panel maps it.
+                            self.mode_units[room_id] = unit["unit"]
+                            self.mode_states[room_id] = unit_state
+                            self.set_device("mode", room_id, None, unit_state)
+                            continue
                         if hasattr(self, name := f"_parse_{feature_name}_status"):
                             getattr(self, name)(room_id, unit_last, unit_state)
                 else:
-                    LOGGER.error(f"Failed to get {feature_name} status: {resp}")
+                    # 공식 앱도 result:fail 에 알림을 띄워요. 클라우드가 기기에
+                    # 닿지 못했다는 뜻이에요.
+                    # The official app alerts on result:fail too: the cloud
+                    # could not reach the device.
+                    self._note_read_failure(
+                        key, feature_name,
+                        "the cloud couldn't reach the device (result: fail; the "
+                        f"official app shows an error too). Response: {resp}",
+                        retry,
+                    )
         except Exception as ex:
-            LOGGER.error(f"Error getting {feature_name} status: {ex}")
-    
+            if ok:
+                LOGGER.error(f"Error reading {feature_name} status ({key}): {why(ex)}")
+            else:
+                self._note_read_failure(
+                    key, feature_name, why(ex), retry
+                )
+        return ok
+
     async def process_features(self, features: list[dict]):
         """Process a list of features."""
+        reads: list[tuple[str, int, str | None]] = []
+        thermostat_reads: list[tuple[str, int, str | None]] = []
         for feature in features:
-            if feature["name"] in ["sensor", "mode"]:
+            if feature["name"] == "sensor":
                 continue
             if feature["quantity"] == 0:
                 LOGGER.debug(f"Skipping feature '{feature['name']}' with quantity 0")
                 continue
             
+            if feature["name"] == "thermostat":
+                try:
+                    step = float(feature.get("option") or 0)
+                except (TypeError, ValueError):
+                    step = 0
+                # option 이 없으면: 방별(division) 단지는 정수만 받아요 (한 단지는
+                # "on/23.5" 에 result:fail). 다른 단지는 예전처럼 0.5 예요.
+                # No option: per-room (division) complexes take whole degrees
+                # (one fails "on/23.5"); other complexes keep 0.5 as before.
+                if step > 0:
+                    self.thermostat_step = step
+                elif feature.get("division"):
+                    self.thermostat_step = 1.0
+                else:
+                    self.thermostat_step = None
+            if feature["name"] == "thermostat" and feature.get("division"):
+                # 방마다 따로 읽어요: thermostat/1?unit=room1 ... (공식 앱의
+                # get_withParams_State). thermostat/1 만 물으면 result:fail 이에요.
+                # Read each room: thermostat/1?unit=room1 ... (the official
+                # app's get_withParams_State). Plain thermostat/1 says fail.
+                self.thermostat_division = int(feature["division"])
+                thermostat_reads.extend(
+                    ("thermostat", 1, f"room{r}")
+                    for r in range(1, self.thermostat_division + 1)
+                    # 방이 아닌 줄은 다시 읽지 않아요. / Non-room rows aren't read again.
+                    if str(r) not in self.thermostat_ignored
+                )
+                continue
             if any(name in feature["name"] for name in ("livinglight", "thermostat")):
                 quantity = 2
             else:
                 quantity = feature["quantity"] + 1
-            await asyncio.gather(
-                *[
-                    self.fetch_feature_status(feature["name"], i)
-                    for i in range(1, quantity)
-                ]
+            target = thermostat_reads if feature["name"] == "thermostat" else reads
+            target.extend((feature["name"], i, None) for i in range(1, quantity))
+
+        # 백오프 중인 읽기는 건너뛰어요. / Skip backed-off reads.
+        reads = [r for r in reads if self.read_due(self._read_key(*r))]
+        # 한 번에 하나씩, 사이를 두고 읽어요. / One read at a time, spaced out.
+        for index, (name, room_id, unit) in enumerate(reads):
+            if index:
+                await asyncio.sleep(READ_GAP_SECONDS)
+            await self.fetch_feature_status(name, room_id, unit)
+
+        # 온도조절기는 따로 차례를 봐요. 처음에는 모두 차례예요.
+        # Thermostats go by their own schedule; at first every room is due.
+        self.thermostat_reads = thermostat_reads
+        if thermostat_reads:
+            if reads:
+                await asyncio.sleep(READ_GAP_SECONDS)
+            await self.read_due_thermostats()
+
+    def _thermostat_heating(self, unit: str | None) -> bool:
+        """이 읽기의 방이 난방 중인가 / Is the room of this read heating?
+
+        방별 읽기(unit="room3")는 그 방, 전체 읽기는 어느 방이든요.
+        A per-room read (unit="room3") checks that room; a whole read, any room.
+        """
+        room = unit[4:] if unit and unit.startswith("room") else None
+        # 듀티 사이클 방은 꺼진 구간에도 난방 중으로 쳐요 (iPark 앱 방식과 같아요).
+        # A duty-cycled room counts as heating even in its off phase.
+        if room is not None and room.isdigit():
+            if self.duty_cycle.is_active_for(int(room)):
+                return True
+        elif self.duty_cycle.any_active():
+            return True
+        prefix = f"{BRAND_PREFIX}_thermostat_"
+        for device_id, device in getattr(self, "devices", {}).items():
+            if not device_id.startswith(prefix):
+                continue
+            if room is not None and device_id[len(prefix):] != room:
+                continue
+            state = device.info.state
+            if isinstance(state, dict) and state.get(ATTR_HVAC_MODE) == HVACMode.HEAT:
+                return True
+        return False
+
+    async def read_due_thermostats(self, _now=None) -> None:
+        """차례가 된 온도조절기만 읽어요 / Read the thermostats that are due.
+
+        난방 중인 방은 5분, 꺼진 방은 30분마다예요. 아직 한 번도 읽히지 않은
+        방은 5분마다 다시 읽지만 백오프를 따라요.
+        A heating room every 5 min, a room that is off every 30 min. A room
+        that has never answered is tried every 5 min, subject to the backoff.
+        """
+        if self.thermostat_running:
+            LOGGER.debug("Thermostat reads still running, skipping")
+            return
+        self.thermostat_running = True
+        try:
+            now = time.monotonic()
+            due = [
+                read for read in self.thermostat_reads
+                if (key := self._read_key(*read)) not in self.feature_status_retry
+                and now >= self.thermostat_next.get(key, 0.0)
+                and self.read_due(key)
+            ]
+            for index, read in enumerate(due):
+                if index:
+                    await asyncio.sleep(READ_GAP_SECONDS)
+                await self.fetch_feature_status(*read)
+                key = self._read_key(*read)
+                # 아직 읽힌 적 없는 방은 5분 뒤 다시 (백오프가 따로 늘려요).
+                # A room not read yet tries again in 5 min (the backoff
+                # stretches that on its own).
+                heating = key not in self.read_ever_ok or self._thermostat_heating(read[2])
+                self.thermostat_next[key] = time.monotonic() + (
+                    THERMOSTAT_POLL_SECONDS if heating else THERMOSTAT_IDLE_POLL_SECONDS
+                )
+        finally:
+            self.thermostat_running = False
+
+    async def read_energy_on_the_hour(self, _now=None) -> None:
+        """매시 10분 에너지 읽기 / The energy read at 10 past each hour.
+
+        단지 서버가 매시 7분쯤 값을 올려요 (iPark 앱 방식과 같은 시각).
+        The complex server posts new values about 7 past (the same time as
+        on the iPark app route).
+        """
+        if self.site_energy:
+            await self.fetch_v2_energy()
+
+    def _track_room_sensors(self) -> None:
+        """옵션에서 고른 방 온도 센서를 따라가요 / Follow the mapped room sensors.
+
+        센서 값은 바뀔 때마다 바로 반영돼서 단지 서버에 요청을 더 하지 않아요.
+        Sensor changes apply as they happen, with no extra server requests.
+        """
+        if not self.room_sensors:
+            return
+        self.tasks.append(
+            async_track_state_change_event(
+                self.hass, list(self.room_sensors.values()), self._room_sensor_changed
             )
+        )
+        LOGGER.info(
+            "Using room sensors for %s",
+            ", ".join(f"room {r}: {e}" for r, e in sorted(self.room_sensors.items())),
+        )
+
+    @callback
+    def _room_sensor_changed(self, event: Event) -> None:
+        entity_id = event.data["entity_id"]
+        for room, mapped in self.room_sensors.items():
+            if mapped == entity_id:
+                self._apply_room_sensor(room, room_sensor_celsius(event.data.get("new_state")))
+
+    def _apply_room_sensor(self, room: int, temp: float | None) -> None:
+        self.duty_cycle.set_sensor_temp(room, temp)
+        device = self.devices.get(f"{BRAND_PREFIX}_thermostat_{room}")
+        if device is None or not isinstance(device.info.state, dict):
+            return  # 첫 읽기 전이에요. 읽기가 값을 넣어요. / Before the first read.
+        state = device.info.state
+        shown = room_temperature(
+            self.hass, temp,
+            state.get("wallpad_temperature"),
+            state.get(ATTR_CURRENT_TEMPERATURE),
+        )
+        self.set_device("thermostat", room, None, {**state, ATTR_CURRENT_TEMPERATURE: shown})
+
+    # ------------------------------------------------------------------
+    # 슬로우 듀티 사이클 / Slow duty cycle (per-room 2.0 thermostats)
+    # ------------------------------------------------------------------
+
+    async def _send_duty_pulse(self, room: int, ctrl: str) -> None:
+        """제어기가 보내는 켜기/끄기 / An on/off pulse from the controller."""
+        await self.request_feature_command(
+            "thermostat", room, f"room{room}", ctrl, pulse=True
+        )
+
+    def _duty_fields(self, room: int) -> dict:
+        """방 상태에 넣을 프리셋과 듀티 사이클 값 / Preset and duty-cycle
+        fields for a room's state (as on the iPark app route)."""
+        st = self.duty_cycle.get_room(room)
+        fields: dict[str, Any] = {"preset_mode": st.preset if st else PRESET_NONE}
+        if st is None:
+            return fields
+        profile = PRESET_PROFILES[st.preset]
+        if profile.cycle_period_s > 0:
+            fields["duty_cycle_period_s"] = profile.cycle_period_s
+            fields["duty_cycle_pct"] = round(st.target_duty_pct, 1)
+            if st.last_sent_phase is not None:
+                fields["duty_cycle_phase"] = "on" if st.last_sent_phase else "off"
+            # 켜는 구간에는 월패드가 올린 온도를 보여 주니 사용자 온도로 바꿔요.
+            # The wallpad echoes the raised pulse setpoint; show the user's.
+            fields[SERVICE_SET_TEMPERATURE] = st.user_setpoint
+        return fields
+
+    def _set_thermostat_fields(self, room: int, **fields: Any) -> None:
+        """읽기를 기다리지 않고 방 상태를 고쳐요 / Update a room's state now."""
+        device = self.devices.get(f"{BRAND_PREFIX}_thermostat_{room}")
+        if device is None or not isinstance(device.info.state, dict):
+            return
+        state = {
+            k: v for k, v in device.info.state.items() if k not in DUTY_CYCLE_KEYS
+        }
+        state.update(self._duty_fields(room))
+        state.update(fields)
+        self.set_device("thermostat", str(room), None, state)
+
+    def _duty_cycle_changed(self, room: int, _state: Any) -> None:
+        self._set_thermostat_fields(room)
+
+    def restore_duty_cycle_state(
+        self, room: int, preset: str, setpoint: float | None = None
+    ) -> bool:
+        """HA 재시작 후 프리셋 복원 / Restore a room's preset after a restart.
+
+        climate.py 가 RestoreEntity 로 읽은 마지막 상태로 불러요. 방별
+        온도조절기(2.0)에서만 듀티 사이클이 있어요.
+        Called by climate.py with the state RestoreEntity recovered. Only
+        per-room (2.0) thermostats have a duty cycle.
+        """
+        if not self.thermostat_division:
+            return False
+        return self.duty_cycle.restore_room(room, preset, setpoint)
+
+    async def _thermostat_command(self, room: int, kwargs: dict | None) -> bool:
+        """프리셋과 듀티 사이클 방의 명령 / Presets, and commands for a
+        duty-cycled room. True when handled here; False to send as usual."""
+        kwargs = kwargs or {}
+        preset = kwargs.get("preset_mode") or kwargs.get("preset")
+        if preset is not None:
+            profile = self.duty_cycle.set_preset(room, preset)
+            if profile.cycle_period_s == 0:
+                # 'none' 은 그 온도로 켜기만 해요. / 'none' just turns on at its temperature.
+                await self.request_feature_command(
+                    "thermostat", room, f"room{room}",
+                    f"on/{profile.canonical_setpoint_c:g}",
+                )
+            return True
+        raw = kwargs.get("room")
+        if not isinstance(raw, str) or "/" not in raw:
+            return False
+        parts = raw.split("/")
+        active = self.duty_cycle.is_active_for(room)
+        if parts[0] == "off":
+            if active:
+                # 끄면 프리셋도 끝나요. 그대로 두면 다음 주기에 다시 켜요.
+                # Turning a room off ends its preset; otherwise the next
+                # cycle would turn it back on.
+                self.duty_cycle.set_preset(room, PRESET_NONE)
+            return False
+        try:
+            target = float(parts[1])
+        except ValueError:
+            return False
+        self.duty_cycle.set_setpoint(room, target)
+        if active:
+            # 다음 주기 판단에 쓰여요. / The controller applies it on its next tick.
+            self._set_thermostat_fields(
+                room, **{ATTR_HVAC_MODE: HVACMode.HEAT, SERVICE_SET_TEMPERATURE: target}
+            )
+            return True
+        return False
 
     async def fetch_feature_list(self):
         """Fetch the list of available features."""
@@ -504,20 +1563,32 @@ class CenterAPIv2:
             "access-token": self.entry.data[CONF_SESSION]["access-token"],
         }
         
+        # 이 목록이 없으면 기기가 하나도 안 생겨서 오류로 남겨요. 복구될
+        # 때까지 한 번만이에요. / Without this list no device appears, so it
+        # is an error; once until it recovers.
         try:
             async with self.session.get(url=url, headers=headers) as response:
-                response.raise_for_status()
-                resp = await response.json()
-                result_status = self.result_after_request(resp)
-
-                if response.status == 200 and result_status == "ok":
-                    LOGGER.debug(f"Fetched feature list: {resp}")
-                    self.features_list.extend(resp["features"])
-                    await self.process_features(resp["features"])
-                else:
-                    LOGGER.error(f"Failed to fetch feature list: {resp}")
+                resp = await reply_json(response)
         except Exception as ex:
-            LOGGER.error(f"Error fetching feature list: {ex}")
+            self._note_failure_once(
+                "features", f"Could not read the device list: {why(ex)}", LOGGER.error
+            )
+            return
+        if self.result_after_request(resp) != "ok" or not isinstance(
+            resp.get("features"), list
+        ):
+            self._note_failure_once(
+                "features", f"The server refused the device list: {str(resp)[:300]}",
+                LOGGER.error,
+            )
+            return
+        self._note_recovered_once("features", "Device list")
+        LOGGER.debug(f"Fetched feature list: {resp}")
+        self.features_list.extend(resp["features"])
+        try:
+            await self.process_features(resp["features"])
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Error reading the devices in the device list")
 
 
 class BestinCenterAPI(CenterAPIv2):
@@ -540,6 +1611,9 @@ class BestinCenterAPI(CenterAPIv2):
         self.hub_id = hub_id
         self.version = version
         self.add_device_callback = add_device_callback
+        self.platform_map = (
+            CENTER_PLATFORM_MAP if version == SMART_HOME_1 else CENTER_V2_PLATFORM_MAP
+        )
 
         connector = aiohttp.TCPConnector()
         self.session = aiohttp.ClientSession(
@@ -560,9 +1634,14 @@ class BestinCenterAPI(CenterAPIv2):
         """Start the API operations."""
         version_suffix = self.version[11:12]  # Smart Home 1.0
     
-        refresh_session_interval = timedelta(
-            minutes=15 if version_suffix == "1" else 60
-        )
+        if version_suffix == "1":
+            refresh_minutes = 15
+        elif CONF_V2_ACCOUNT_ID in self.entry.data:
+            # 토큰이 60분짜리라 만료 전에 받아요. / Tokens last 60 min; renew early.
+            refresh_minutes = V2_ACCOUNT_REFRESH_MINUTES
+        else:
+            refresh_minutes = 60
+        refresh_session_interval = timedelta(minutes=refresh_minutes)
         device_status_interval = timedelta(
             minutes=self.entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
         )
@@ -577,6 +1656,24 @@ class BestinCenterAPI(CenterAPIv2):
             async_track_time_interval(self.hass, refresh_session, refresh_session_interval),
             async_track_time_interval(self.hass, device_status, device_status_interval)
         ]
+        if version_suffix == "2":
+            self.tasks += [
+                async_track_time_interval(
+                    self.hass, self.read_due_thermostats,
+                    timedelta(seconds=THERMOSTAT_TICK_SECONDS),
+                ),
+                async_track_time_change(
+                    self.hass, self.read_energy_on_the_hour,
+                    minute=ENERGY_POLL_MINUTE, second=0,
+                ),
+            ]
+            if self.car_poll == CAR_POLL_FAST:
+                self.tasks.append(async_track_time_interval(
+                    self.hass, self.read_cars_fast,
+                    timedelta(seconds=CAR_FAST_POLL_SECONDS),
+                ))
+            self._track_room_sensors()
+            self.duty_cycle.start(self.hass)
 
     async def stop(self):
         """Stop all running tasks and timers and close the HTTP session."""
@@ -584,6 +1681,12 @@ class BestinCenterAPI(CenterAPIv2):
             for task in self.tasks:
                 task()
             self.tasks = []
+        # 켜는 구간인 방은 사용자 온도로 돌려놓고 멈춰요 (iPark 앱 방식과 같아요).
+        # Rooms mid-pulse go back to the user's setpoint before stopping.
+        await self.duty_cycle.stop()
+        for cancel in self.feature_status_retry.values():
+            cancel()
+        self.feature_status_retry.clear()
         # 세션을 닫지 않으면 다시 불러올 때마다 'Unclosed client session' 이 쌓입니다.
         # Close the session, or every reload leaves one open ("Unclosed client session").
         if not self.session.closed:
@@ -610,11 +1713,18 @@ class BestinCenterAPI(CenterAPIv2):
         if len(parts) > 4:
             pos_id = int(parts[4])
             sub_type = parts[3]
-        # 표준 HA preset_mode → 정규 setpoint 송신 (듀티 사이클은 iparkapp 한정).
-        # Standard HA preset_mode → push the canonical setpoint to the
-        # wallpad. Slow duty-cycle modulation stays iparkapp-only for now.
+        # 방별 온도조절기(2.0)는 iPark 앱 방식과 같은 듀티 사이클을 써요.
+        # Per-room (2.0) thermostats use the iPark app route's duty cycle.
+        if (
+            device_type == "thermostat"
+            and self.version != SMART_HOME_1
+            and self.thermostat_division
+            and await self._thermostat_command(room_id, kwargs)
+        ):
+            return
+        # 그 밖의 온도조절기: 프리셋은 그 온도를 보내기만 해요.
+        # Other thermostats: a preset only sends its temperature.
         if kwargs and ("preset_mode" in kwargs or "preset" in kwargs):
-            from .duty_cycle import PRESET_PROFILES
             preset = kwargs.get("preset_mode") or kwargs.get("preset")
             profile = PRESET_PROFILES.get(preset)
             if profile is None:
@@ -634,7 +1744,20 @@ class BestinCenterAPI(CenterAPIv2):
                     if kwargs else f"{device_type}{'' if pos_id is None else pos_id}"
                 await self.request_home_device(device_type, room_id, unit_id, value)
         else:
-            if device_type == "elevator":
+            if device_type == "lobby":
+                if value == "on" or value is True:
+                    await self.open_lobby_door(room_id)
+            elif device_type == "doorlock":
+                # 잠그기만 돼요. 엔티티가 열기를 막아요.
+                # Lock only; the entity refuses unlocking.
+                if kwargs.get("lock"):
+                    await self.lock_doorlock(room_id)
+            elif device_type == "mode":
+                # 외출 설정만 돼요. 해제는 엔티티가 막아요.
+                # Arm away only; the entity refuses disarming.
+                if kwargs.get("arm") == "away":
+                    await self.set_away_mode(room_id)
+            elif device_type == "elevator":
                 await self.elevator_call_request(
                     "up" if len(parts) > 3 and parts[3] == "up" else "down"
                 )
@@ -646,12 +1769,18 @@ class BestinCenterAPI(CenterAPIv2):
                 await self.request_feature_command(device_type, room_id, unit_id, value)
 
     def get_devices_from_domain(self, domain: str) -> list:
-        """Get devices for a specific domain."""
-        entity_list = self.entity_groups.get(domain, set())
+        """Get devices for a specific domain.
+
+        플랫폼이 준비되기 전에 상태가 온 장치도 돌려줘요 (iparkapp.py 의
+        v1.4.20 수정과 같아요). 예전에는 이미 엔티티가 된 장치만 돌려줘서,
+        아이디 로그인처럼 시작이 빠르면 조명·도어락이 생기지 않았어요.
+        Also returns devices whose status arrived before the platform was
+        set up (the same fix iparkapp.py got in v1.4.20). This used to list
+        only devices that already had an entity, so with a fast start (the
+        ID login) the lights and doorlock never got entities.
+        """
         return [
-            self.devices[uid]
-            for uid in entity_list
-            if uid in self.devices
+            device for device in self.devices.values() if device.domain == domain
         ]
 
     def initial_device(self, device_id: str, sub_id: str | None, state: Any) -> dict:
@@ -665,7 +1794,15 @@ class BestinCenterAPI(CenterAPIv2):
         # Entity name carries only room / sub-id; the friendly type label is
         # added once at device_info level. Keeping it here too produced ugly
         # doubled names like "BESTIN Temper Temper 1".
-        if sub_id:
+        if device_type == "energy" and sub_id in ENERGY_FRIENDLY_LABELS:
+            # iPark 앱 방식과 같은 이름이에요. / Named as on the iPark app route.
+            device_name = ENERGY_FRIENDLY_LABELS[sub_id]
+            if sub_id.startswith("avg_") and sub_id[4:] in V2_ENERGY_COMPLEX_AVG_KINDS:
+                # 전기만 같은 평형 평균이고 나머지는 단지 전체 평균이에요.
+                # Only electricity is the same-size average; the rest are
+                # whole-complex averages.
+                device_name = device_name.replace("neighbor avg", "complex avg")
+        elif sub_id:
             sub_id_parts = sub_id.split("_")
             device_name = f"{device_room} {' '.join(sub_id_parts)}".strip()
         else:
@@ -690,7 +1827,9 @@ class BestinCenterAPI(CenterAPIv2):
             )
             self.devices[device_id] = DeviceProfile(
                 enqueue_command=self.enqueue_command,
-                domain=DEVICE_PLATFORM_MAP[device_type],
+                domain=self.platform_map.get(
+                    device_type, self.platform_map[device_type.split(":")[0]]
+                ),
                 unique_id=unique_id,
                 info=device_info,
             )
@@ -700,7 +1839,7 @@ class BestinCenterAPI(CenterAPIv2):
         self, device_type: str, device_number: int, unit_id: str | None, status: Any
     ):
         """Set device status and add it if not exists."""
-        if device_type not in DEVICE_PLATFORM_MAP:
+        if device_type not in self.platform_map:
             LOGGER.error(f"Unsupported device type: {device_type}")
             return
         
@@ -709,9 +1848,13 @@ class BestinCenterAPI(CenterAPIv2):
 
         if unit_id and not unit_id.isdigit():
             format_device = f"{device_type}:{''.join(filter(str.isalpha, unit_id))}"
-            device_platform = DEVICE_PLATFORM_MAP[format_device]
+            # 'energy:mineelec' 같은 하위 유형은 기본 유형의 플랫폼을 따라요.
+            # Sub-types such as 'energy:mineelec' use their base type's platform.
+            device_platform = self.platform_map.get(
+                format_device, self.platform_map[device_type]
+            )
         else:
-            device_platform = DEVICE_PLATFORM_MAP[device_type]
+            device_platform = self.platform_map[device_type]
         
         device_uid = device.unique_id
         device_info = device.info
@@ -740,12 +1883,6 @@ class BestinCenterAPI(CenterAPIv2):
             result_data = response.get("result", None)
         return result_data
 
-    def _elevator_registration(self, id: str):
-        """Register elevator device."""
-        self.set_device("elevator", 1, id, False)
-        self.set_device("elevator", 1, f"floor_{id}", "-")
-        self.set_device("elevator", 1, f"direction_{id}", "Idle")
-    
     def _parse_common_status(
         self, device_type: str, device_number: int, unit_num: str, unit_status: dict | str
     ):
@@ -779,15 +1916,51 @@ class BestinCenterAPI(CenterAPIv2):
     ):
         """Parse thermostat status."""
         status_parts = unit_status.split("/")
-        from .duty_cycle import PRESET_MODES_DEFAULT
+        if self.thermostat_division and not 5 <= float(status_parts[1]) <= 40:
+            # 앱의 설정 범위(5~40도) 밖이면 방 온도조절기가 아니에요. 한 단지의
+            # 6번 줄은 63/63 에 고정돼 있어요 (iparkapp.py 도 숨겨요).
+            # A setpoint outside the app's 5-40 range is not a room
+            # thermostat. One complex's sixth row is pinned at 63/63 (iparkapp.py
+            # hides it too).
+            LOGGER.debug(f"Ignoring thermostat row {unit_num}: {unit_status}")
+            self.thermostat_ignored.add(str(unit_num))
+            return
+        current = float(status_parts[2])
         status_value = {
             ATTR_HVAC_MODE: HVACMode.HEAT if status_parts[0] == "on" else HVACMode.OFF,
             SERVICE_SET_TEMPERATURE: float(status_parts[1]),
-            ATTR_CURRENT_TEMPERATURE: float(status_parts[2]),
-            # 표준 HA preset_mode 지원 (듀티 사이클 없이 setpoint 만 변경).
-            # Standard HA preset_mode (setpoint-only; no duty-cycle modulation on this gateway).
+            ATTR_CURRENT_TEMPERATURE: current,
+            # 표준 HA preset_mode. 방별 온도조절기(2.0)는 듀티 사이클, 그 밖에는
+            # 그 온도를 보내기만 해요.
+            # Standard HA preset_mode: a duty cycle on per-room (2.0)
+            # thermostats, elsewhere just the preset's temperature.
             "preset_modes": list(PRESET_MODES_DEFAULT),
         }
+        room = int(unit_num) if str(unit_num).isdigit() else None
+        duty = self.thermostat_division and room is not None
+        if duty:
+            # 제어기는 월패드 온도로 켜는 온도를 정해요 (월패드가 자기 센서로 판단해요).
+            # The controller sets its pulse from the wallpad's own reading.
+            self.duty_cycle.upsert_current_temp(room, current)
+        if room in self.room_sensors:
+            # 고른 센서 값을 보여 주고 월패드 값은 속성으로 남겨요.
+            # Show the mapped sensor; keep the wallpad's reading as an attribute.
+            entity_id = self.room_sensors[room]
+            existing = self.devices.get(f"{BRAND_PREFIX}_thermostat_{unit_num}")
+            previous = (
+                existing.info.state.get(ATTR_CURRENT_TEMPERATURE)
+                if existing is not None and isinstance(existing.info.state, dict)
+                else None
+            )
+            sensor_temp = room_sensor_celsius(self.hass.states.get(entity_id))
+            self.duty_cycle.set_sensor_temp(room, sensor_temp)
+            status_value["wallpad_temperature"] = current
+            status_value["temperature_sensor"] = entity_id
+            status_value[ATTR_CURRENT_TEMPERATURE] = room_temperature(
+                self.hass, sensor_temp, current, previous
+            )
+        if duty:
+            status_value.update(self._duty_fields(room))
         self.set_device("thermostat", unit_num, None, status_value)
 
     def _parse_temper_status(
@@ -795,7 +1968,6 @@ class BestinCenterAPI(CenterAPIv2):
     ):
         """Parse temper(thermostat) status."""
         status_parts = unit_status.split("/")
-        from .duty_cycle import PRESET_MODES_DEFAULT
         status_value = {
             ATTR_HVAC_MODE: HVACMode.HEAT if status_parts[0] == "on" else HVACMode.OFF,
             SERVICE_SET_TEMPERATURE: float(status_parts[1]),
@@ -870,24 +2042,30 @@ class BestinCenterAPI(CenterAPIv2):
     ):
         """Fetch status for v1 API devices."""
         cookies = self.entry.data[CONF_SESSION]
+        name = f"{device_type} {device_number}"
+        response_text = None
         try:
             async with self.session.get(url=url, cookies=cookies, params=params) as response:
                 response.raise_for_status()
                 response_text = await response.text()
                 if not response_text.strip():
-                    LOGGER.warning(f"Empty response for {device_type}")
+                    LOGGER.warning(f"Empty response for {name}")
+                    self._note_v1_status(device_type, device_number, "empty")
                     return
 
                 try:
                     root = ET.fromstring(response_text)
                 except ET.ParseError as e:
-                    LOGGER.error(f"XML parsing error for {device_type}: {e}")
+                    LOGGER.error(f"XML parsing error for {name}: {e}")
+                    self._note_v1_status(device_type, device_number, "bad xml", response_text)
                     return
                 
                 status_infos = root.findall(".//status_info")
                 if not status_infos:
-                    LOGGER.warning(f"No status info found for {device_type}")
+                    LOGGER.warning(f"No status info found for {name}")
+                    self._note_v1_status(device_type, device_number, "no status", response_text)
                     return
+                self._note_v1_status(device_type, device_number, "ok", rows=len(status_infos))
                 unit_statuses = [
                     (info.attrib["unit_num"], info.attrib["unit_status"])
                     for info in status_infos
@@ -898,7 +2076,26 @@ class BestinCenterAPI(CenterAPIv2):
                     if hasattr(self, name := f"_parse_{device_type}_status"):
                         getattr(self, name)(device_number, unit_num[-1], unit_status)
         except Exception as ex:
-            LOGGER.error(f"Error getting status for {device_type}: {ex}")
+            LOGGER.error(f"Error getting status for {name}: {ex}")
+            self._note_v1_status(device_type, device_number, type(ex).__name__, response_text)
+
+    def _note_v1_status(
+        self, device_type: str, device_number: int, result: str,
+        body: str | None = None, rows: int = 0,
+    ) -> None:
+        """1.0 상태 조회 결과를 장치별로 남겨요 / Record a 1.0 status reply."""
+        key = f"{device_type}:{device_number}"
+        previous = self.v1_status.get(key, {})
+        ok = result == "ok"
+        self.v1_status[key] = {
+            "result": result,
+            "rows": rows,
+            "at": datetime.now().isoformat(timespec="seconds"),
+            "ever_ok": ok or previous.get("ever_ok", False),
+            "fail_streak": 0 if ok else previous.get("fail_streak", 0) + 1,
+        }
+        if not ok and body:
+            self.v1_bad_reply[key] = body[:400]
     
     async def fetch_device_status(self, device_type: str, device_number: int = 1):
         """Fetch status for a specific device type."""
@@ -952,6 +2149,12 @@ class BestinCenterAPI(CenterAPIv2):
                     LOGGER.info(f"{device_type} in room {room_id} set to {unit}={value}.")
                     await self.fetch_device_status(device_type, room_id)
                 else:
-                    LOGGER.warning(f"Failed to set {device_type} in room {room_id}. Response: {resp}")
+                    LOGGER.warning(
+                        f"Failed to set {device_type} in room {room_id} to "
+                        f"{unit}={value}. Response: {resp}"
+                    )
         except Exception as ex:
-            LOGGER.error(f"Error setting {device_type} in room {room_id}: {ex}")
+            LOGGER.error(
+                f"Error setting {device_type} in room {room_id} to {unit}={value}: "
+                f"{type(ex).__name__}: {ex}"
+            )

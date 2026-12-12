@@ -128,6 +128,11 @@ sys.modules["homeassistant.const"].ATTR_UNIT_OF_MEASUREMENT = "unit_of_measureme
 sys.modules["homeassistant.const"].UnitOfTemperature = types.SimpleNamespace(
     FAHRENHEIT="°F", CELSIUS="°C"
 )
+sys.modules["homeassistant.core"].callback = lambda func: func
+_cc = sys.modules["homeassistant.components.climate.const"]
+_cc.ATTR_HVAC_MODE = "hvac_mode"
+_cc.HVACMode = types.SimpleNamespace(OFF="off", HEAT="heat")
+_cc.SERVICE_SET_TEMPERATURE = "set_temperature"
 for _name in ("bst.notify", "bst.errors"):
     _fake(_name)
 const.__getattr__ = lambda attr: _Permissive()   # rest of bst.const
@@ -155,6 +160,48 @@ check("fahrenheit converted", ip.room_sensor_celsius(S("77", "°F")), 25.0)
 check("unavailable -> None", ip.room_sensor_celsius(S("unavailable")), None)
 check("unknown -> None", ip.room_sensor_celsius(S("unknown")), None)
 check("missing entity -> None", ip.room_sensor_celsius(None), None)
+
+
+# OFF ends a duty-cycle preset; before, the next tick turned the room back on.
+class _Api:
+    duty_cycle = None
+
+    def __init__(self):
+        self.sent, self.optimistic = [], []
+
+    def _wake_thermostat_poll(self, room):
+        pass
+
+    def _snapshot_state(self, uid):
+        return None
+
+    def _check_accepted(self, *a):
+        pass
+
+    def _optimistic_temper_state(self, room, **fields):
+        self.optimistic.append(fields)
+
+    async def send_temper_raw_command(self, room, ctrl):
+        self.sent.append(ctrl)
+        return True
+
+
+async def off_ends_preset():
+    api = _Api()
+    api.duty_cycle, _ = make()
+    api.duty_cycle.set_preset(2, "comfort")
+    check("comfort drives room 2", api.duty_cycle.is_active_for(2), True)
+    await ip.BestinIparkAppAPI.enqueue_command(api, "bestin_temper_2", None, room="off/22")
+    check("OFF sent as off", api.sent, ["off/22"])
+    check("OFF ends the preset", api.duty_cycle.is_active_for(2), False)
+    check("entity shows preset none", api.optimistic[-1].get("preset_mode"), "none")
+    # OFF with no preset leaves the preset alone.
+    api.optimistic.clear()
+    await ip.BestinIparkAppAPI.enqueue_command(api, "bestin_temper_3", None, room="off/20")
+    check("plain OFF keeps preset untouched", "preset_mode" in api.optimistic[-1], False)
+
+
+asyncio.run(off_ends_preset())
 
 print()
 print("FAILURES:", failures if failures else "none")

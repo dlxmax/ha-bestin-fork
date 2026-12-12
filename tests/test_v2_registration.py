@@ -273,18 +273,21 @@ async def main():
     flow = new_flow()
     res = await flow.async_step_center({"version": const.CONF_VERSION_2})
     check("2.0 opens a menu", (res["type"], res["step_id"]), ("menu", "center_v2_start"))
-    check("menu offers register and UUID", res["menu_options"], ["center_v2_register", "center_v2"])
+    check("menu offers ID login, register and UUID", res["menu_options"],
+          ["center_v2_account", "center_v2_register", "center_v2"])
 
-    # --- 2. complex dropdown ---------------------------------------------
+    # --- 2. region, then complex dropdown ------------------------------------
     res = await flow.async_step_center_v2_register()
-    check("register form", (res["type"], res["step_id"]), ("form", "center_v2_register"))
+    check("region first", (res["type"], res["step_id"]), ("form", "center_v2_region"))
     valley_call = calls[-1]
     check("valley sends X-API-KEY", valley_call["headers"].get("X-API-KEY"), APP_KEY)
     check("valley sends a browser UA", valley_call["headers"].get("User-Agent"), const.V2_USER_AGENT)
+    res = await flow.async_step_center_v2_region({"region": "경기도"})
+    check("register form", (res["type"], res["step_id"]), ("form", "center_v2_register"))
     _, site_field = field(res["data_schema"], "site")
     options = site_field[1]["select"]["options"]
-    check("dropdown sorted by region then name", [o["value"] for o in options],
-          ["31080002", "31100005", "11000001"])
+    check("dropdown: region only, sorted by name", [o["value"] for o in options],
+          ["31080002", "31100005"])
     check("dropdown label has the address", options[0]["label"], "구리갈매역 (경기도 구리시 갈매동)")
     check("guide link placeholder", "center_guide_url" in res["description_placeholders"], True)
 
@@ -337,8 +340,7 @@ async def main():
     check("no list: complex is a text field", site_field, str)
     state["valley_down"] = False
     res = await flow.async_step_center_v2_register()
-    _, site_field = field(res["data_schema"], "site")
-    check("list retried next time", site_field[0], "selector")
+    check("list retried next time", res["step_id"], "center_v2_region")
 
     # --- 8. "I already have a UUID" is unchanged -----------------------------
     flow = new_flow()
@@ -367,7 +369,7 @@ for lang, cfg in langs.items():
     check(f"{lang}: every config step has strings",
           sorted(step_ids - set(steps) - {"init", "settings", "report"}), [])
     check(f"{lang}: menu entries", sorted(steps["center_v2_start"]["menu_options"]),
-          ["center_v2", "center_v2_register"])
+          ["center_v2", "center_v2_account", "center_v2_register"])
     check(f"{lang}: register fields", sorted(steps["center_v2_register"]["data"]),
           ["dong", "ho", "site"])
     desc = steps["center_v2_register"]["description"]
@@ -388,7 +390,7 @@ check("guide: no link to the 401 complex page", "v3/auth/valley" in guide, False
 check("guide: no Colab steps", "colab" in v2.lower(), False)
 ko_menu = langs["ko"]["step"]["center_v2_start"]["menu_options"]
 en_menu = langs["en"]["step"]["center_v2_start"]["menu_options"]
-for key in ("center_v2_register", "center_v2"):
+for key in ("center_v2_account", "center_v2_register", "center_v2"):
     check(f"guide: names '{key}' as the UI does (ko)",
           f"**{ko_menu[key].split(' / ')[0]}**" in v2, True)
     check(f"guide: names '{key}' as the UI does (en)", f"__{en_menu[key]}__" in v2, True)

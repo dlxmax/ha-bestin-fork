@@ -8,7 +8,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.core import callback
 
-from .const import DOMAIN, FRIENDLY_TYPE_NAMES, MAIN_DEVICES
+from .const import DOMAIN, FRIENDLY_TYPE_NAMES, HUB_DEVICE_TYPES, MAIN_DEVICES
 from .until import formatted_name
 
 # HA 2026.8 이후 DeviceInfo 는 via_device 대신 via_device_id 를 받습니다.
@@ -67,7 +67,7 @@ class BestinBase:
         and rendering as nothing but a list of links to its children, and the
         real one. v1.4.11 collapses them into a single device.
         """
-        if (device_type := self._device_info.device_type) in MAIN_DEVICES:
+        if (device_type := self._device_info.device_type) in HUB_DEVICE_TYPES:
             return DeviceInfo(
                 identifiers={(DOMAIN, str(self.hub.hub_id))},
                 manufacturer="HDC Labs Co., Ltd.",
@@ -78,19 +78,23 @@ class BestinBase:
 
         stable_id = formatted_name(device_type)
         display_label = _friendly_type_label(device_type)
-        info = DeviceInfo(
+        # HA 2026.12 부터 DeviceInfo 는 dataclass 라 만들 때 넘겨야 해요
+        # (info["via_device_id"] = ... 는 경고가 나고 2027.12 에 멈춰요).
+        # From HA 2026.12 DeviceInfo is a dataclass, so pass it at creation
+        # (info["via_device_id"] = ... warns and stops working in 2027.12).
+        if _HAS_VIA_DEVICE_ID and self.hub.device_id:
+            via = {"via_device_id": self.hub.device_id}
+        else:
+            via = {"via_device": (DOMAIN, str(self.hub.hub_id))}
+        return DeviceInfo(
             connections={(self.hub.hub_id, self.unique_id)},
             identifiers={(DOMAIN, f"{self.hub.wp_version}_{stable_id}")},
             manufacturer="HDC Labs Co., Ltd.",
             model=self.hub.wp_version,
             name=f"{self.hub.name} {display_label}",
             sw_version=self.hub.sw_version,
+            **via,
         )
-        if _HAS_VIA_DEVICE_ID and self.hub.device_id:
-            info["via_device_id"] = self.hub.device_id
-        else:
-            info["via_device"] = (DOMAIN, str(self.hub.hub_id))
-        return info
 
 
 class BestinDevice(BestinBase, Entity):
@@ -107,14 +111,14 @@ class BestinDevice(BestinBase, Entity):
         # 디바이스에 직접 붙으므로, 디바이스 이름이 유형을 알려주지 못합니다.
         # 게이트웨이가 만들어 준 이름은 이런 장치의 경우 방 번호("1") 뿐이라
         # UI 에 "BESTIN 1" 처럼 표시됐습니다. 유형 라벨을 대신 씁니다.
-        # 'elevator:direction' 같은 콜론 하위 유형은 같은 라벨로 겹치므로
+        # 'elevator:up' 같은 콜론 하위 유형은 같은 라벨로 겹치므로
         # 원래 이름을 유지합니다.
         #
         # One-per-home devices (doorlock / away mode / ventilation / gas)
         # attach directly to the hub device, so the device name carries no
         # type information. The gateways name these after their room number
         # ("1"), which rendered as "BESTIN 1" in the UI. Use the friendly type
-        # label instead. Colon sub-types like 'elevator:direction' would all
+        # label instead. Colon sub-types like 'elevator:up' would all
         # collapse to the same label, so they keep their original name.
         device_type = self._device_info.device_type
         if device_type in MAIN_DEVICES and ":" not in device_type:
