@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from homeassistant.components.climate import DOMAIN as CLIMATE_DOMAIN, ClimateEntity
 from homeassistant.components.climate.const import (
     ATTR_HVAC_MODE,
@@ -10,6 +12,7 @@ from homeassistant.components.climate.const import (
     ATTR_PRESET_MODE,
     SERVICE_SET_TEMPERATURE,
     ClimateEntityFeature,
+    HVACAction,
     HVACMode,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -22,11 +25,17 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import (
+    ExtraStoredData,
+    RestoredExtraData,
+    RestoreEntity,
+)
 
 from .const import CONF_VERSION, LOGGER, NEW_CLIMATE
+from .aircon import BestinAircon
 from .device import BestinDevice
 from .hub import BestinHub
+from .duty_cycle import PRESET_DUTY_CYCLE, PRESET_NONE, TARGET_STEP_C
 from .iparkapp_const import SMART_HOME_APP
 
 
@@ -44,8 +53,9 @@ async def async_setup_entry(
         if devices is None:
             devices = hub.api.get_devices_from_domain(CLIMATE_DOMAIN)
 
+        # 베스틴 3.0 의 시스템 에어컨은 따로예요. / The 3.0 system AC has its own entity.
         entities = [
-            BestinClimate(device, hub) 
+            (BestinAircon if device.info.device_type == "sysaircon" else BestinClimate)(device, hub)
             for device in devices 
             if device.unique_id not in hub.entity_groups[CLIMATE_DOMAIN]
         ]
@@ -112,10 +122,45 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
         """등록 시 마지막 상태를 복원합니다 — Restore last state on add."""
         await super().async_added_to_hass()
         if (last_state := await self.async_get_last_state()) is not None:
-            self.async_restore_last_state(last_state)
+            extra = await self.async_get_last_extra_data()
+            data = extra.as_dict() if extra else None
+            self.async_restore_last_state(last_state, _pulse_at(data))
+            controller = getattr(self.hub.api, "duty_cycle", None)
+            restore_extras = getattr(controller, "restore_extras", None)
+            if data and callable(restore_extras):
+                restore_extras(
+                    self._device_info.room,
+                    data.get("duty_cycle_trim"),
+                    _pulse_at(data, "duty_cycle_boost_until"),
+                )
+
+    @property
+    def extra_restore_state_data(self) -> ExtraStoredData | None:
+        """마지막 펄스 시각을 저장해요 / Save when the last pulse opened, so a
+        restart carries on its rest instead of opening another pulse."""
+        controller = getattr(self.hub.api, "duty_cycle", None)
+        get_room = getattr(controller, "get_room", None)
+        st = get_room(self._device_info.room) if callable(get_room) else None
+        if st is None:
+            return None
+        data: dict = {}
+        at = getattr(st, "pulse_at", None)
+        if isinstance(at, datetime):
+            data["duty_cycle_pulse_at"] = at.astimezone().isoformat()
+        # 정상 상태 보정과 부스트도 재시작 뒤에 이어 가요.
+        # The steady-state trim and a running boost carry on after a restart.
+        trim = getattr(st, "trim_c", 0.0)
+        if isinstance(trim, (int, float)) and trim:
+            data["duty_cycle_trim"] = round(float(trim), 4)
+        until = getattr(st, "boost_until", None)
+        if isinstance(until, datetime):
+            data["duty_cycle_boost_until"] = until.astimezone().isoformat()
+        return RestoredExtraData(data) if data else None
 
     @callback
-    def async_restore_last_state(self, last_state: State) -> None:
+    def async_restore_last_state(
+        self, last_state: State, pulse_at: datetime | None = None
+    ) -> None:
         """듀티 사이클 프리셋 / setpoint 복원 — Re-arm the duty cycle.
 
         HA 는 마지막 상태를 최대 7일간 보관하므로, 재시작뿐 아니라 짧은 정전
@@ -126,10 +171,9 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
             듀티 사이클 활성 시 이 값이 곧 컨트롤러의 ``user_setpoint`` 입니다
             (iparkapp._dispatch_status 참고).
 
-        나머지 (현재 온도, 사이클 위상, 듀티 %) 는 복원하지 않습니다 — 다음
-        폴링과 첫 tick 이 30 s 안에 실제 값으로 다시 채웁니다. 재시작 중
-        월패드가 어떤 상태였는지는 알 수 없으므로, 추측해서 복원하는 것보다
-        관측된 온도로 처음부터 다시 계산하는 편이 정확합니다.
+        마지막 펄스 시각을 따로 저장해 두어, 재시작할 때마다 새로운 펄스를
+        열지 않고 펄스와 휴지를 이어 나가요. 나머지 정보(현재 온도, 듀티 %)는
+        다음 폴링과 첫 번째 tick이 30초 안에 다시 계산해요.
 
         HA keeps last states for up to 7 days, so this survives brief outages
         as well as ordinary restarts. Only two things are worth restoring:
@@ -140,14 +184,14 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
             preset's canonical value. While duty cycling, this *is* the
             controller's ``user_setpoint`` (see iparkapp._dispatch_status).
 
-        Everything else (measured temperature, cycle phase, duty %) is left
-        alone: the next poll and first tick refill it from reality within 30 s.
-        We cannot know what the wallpad did while HA was down, so recomputing
-        from an observed temperature beats restoring a guess.
+        The last pulse's start time, saved as extra restore data, lets the
+        room carry on its pulse and rest instead of opening a new pulse on
+        every restart. Everything else (measured temperature, duty %) is
+        recomputed from the next poll and first tick within 30 s.
         """
-        # 듀티 사이클은 iPark 앱 방식과 스마트홈 2.0 방별 온도조절기에만 있어요.
-        # Duty cycling exists on the iparkapp gateway and on per-room 2.0
-        # thermostats; elsewhere there is nothing to restore.
+        # 듀티 사이클은 모든 방식에 있어요 (2.0 은 방별 온도조절기만).
+        # Duty cycling exists on every gateway (2.0: per-room
+        # thermostats only); without one there is nothing to restore.
         restore = getattr(self.hub.api, "restore_duty_cycle_state", None)
         if not callable(restore):
             return
@@ -175,7 +219,11 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
                     raw_setpoint, self.min_temp, self.max_temp, self.entity_id,
                 )
 
-        if restore(self._device_info.room, preset, setpoint):
+        # 꺼져 있던 방은 프리셋을 기억한 채 쉬도록 난방 중이었는지 넘겨요.
+        # Pass whether it was heating: a room that was off keeps its preset,
+        # paused.
+        heating = last_state.state == HVACMode.HEAT
+        if restore(self._device_info.room, preset, setpoint, heating, pulse_at=pulse_at):
             LOGGER.info(
                 "%s: 재시작 전 프리셋 '%s' 복원 — restored preset '%s' from "
                 "before the restart",
@@ -192,8 +240,26 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
         """Return hvac operation ie. heat, cool mode.
 
         Need to be one of HVAC_MODE_*.
+
+        듀티 사이클 프리셋이 도는 동안은 쉬는 중에도 난방이에요. 밸브가 지금
+        열렸는지는 hvac_action 이 알려 줘요.
+        While a duty-cycle preset runs, the mode is heat even during rests;
+        hvac_action tells whether the valve is open right now.
         """
+        if self._duty_cycling():
+            return HVACMode.HEAT
         return self._device_info.state[ATTR_HVAC_MODE]
+
+    def _duty_cycling(self) -> bool:
+        """듀티 사이클이 도는 방 / A room the duty cycle drives.
+
+        쉬지 않는 프리셋이에요. 쉬거나 'none' 이면 게이트웨이가
+        duty_cycle_ 키를 지워요.
+        A preset that isn't paused. The gateways drop the duty_cycle_ keys
+        when the room is paused or on 'none'.
+        """
+        state = self._device_info.state
+        return isinstance(state, dict) and state.get("duty_cycle_pct") is not None
 
     @property
     def hvac_modes(self) -> list[HVACMode]:
@@ -246,9 +312,14 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
     def hvac_action(self):
         """Return the current action.
 
-        로컬 RS-485 만 난방 중 / 대기 상태를 알려 줍니다. 다른 게이트웨이는 None.
-        Only local RS-485 reports heating or idle; other gateways give None.
+        로컬 RS-485 는 월패드가 알려 줘요. 듀티 사이클 프리셋이 도는 방은
+        펄스 중이면 난방 중, 쉬는 중이면 대기예요. 그 밖에는 None.
+        Local RS-485 reports it from the wallpad. A room running a duty-cycle
+        preset is heating during a pulse and idle during a rest. Otherwise None.
         """
+        if self._duty_cycling():
+            phase = self._device_info.state.get("duty_cycle_phase")
+            return HVACAction.HEATING if phase == "on" else HVACAction.IDLE
         return self._device_info.state.get(ATTR_HVAC_ACTION)
 
     @property
@@ -257,14 +328,16 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
 
         iparkapp 게이트웨이에서 슬로우 듀티 사이클이 활성화된 객실은 컨트롤러의
         결정 상태 (``duty_cycle_pct`` / ``duty_cycle_phase`` /
-        ``duty_cycle_period_s``) 를 climate 엔티티 속성으로 노출합니다.
+        ``duty_cycle_valve_open_s`` / ``duty_cycle_rest_s``) 를 climate 엔티티
+        속성으로 노출합니다.
         프리셋이 'none' 이거나 다른 게이트웨이에서는 키 자체가 없습니다.
         사용자가 별도 환수 온도 센서를 추가했을 때 동일 그래프 위에 컨트롤러
         의도값을 겹쳐 볼 수 있도록 v1.4.9 에서 추가됩니다.
 
         On the iparkapp gateway, surface the duty-cycle controller's decision
         state as climate attributes (``duty_cycle_pct`` /
-        ``duty_cycle_phase`` / ``duty_cycle_period_s``). On other gateways
+        ``duty_cycle_phase`` / ``duty_cycle_valve_open_s`` /
+        ``duty_cycle_rest_s``). On other gateways
         and on the 'none' preset, the keys are simply absent. Added in v1.4.9
         so users adding an optional return-water temperature probe can graph
         controller intent and actual heat absorption on the same chart.
@@ -274,7 +347,26 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
             for key in (
                 "duty_cycle_pct",
                 "duty_cycle_phase",
-                "duty_cycle_period_s",
+                "duty_cycle_valve_open_s",
+                "duty_cycle_rest_s",
+                # 야간 setback 이 펄스를 줄이는 중 / The night setback is
+                # capping the pulses.
+                "duty_cycle_night_setback",
+                # 목표 이상인데 바닥 유지 펄스만 도는 중 / Above target,
+                # pulsing only for slab upkeep.
+                "duty_cycle_upkeep",
+                # 정상 상태 보정 (°C) 과 부스트 끝 시각 / The steady-state
+                # trim (C) and when a running boost ends.
+                "duty_cycle_trim",
+                "duty_cycle_boost_until",
+                # 월패드가 방 센서보다 높게 읽는 정도, 그리고 센서가 조용할
+                # 때 몇 분째인지와 제어에 쓰는 온도.
+                # How much higher the wallpad reads than the room sensor, and
+                # while the sensor is quiet, for how long and the temperature
+                # control uses.
+                "duty_cycle_wallpad_offset",
+                "duty_cycle_sensor_quiet_min",
+                "duty_cycle_control_temp",
                 # v1.4.16: 객실 센서를 매핑한 방에만 있습니다.
                 # v1.4.16: only on rooms with a mapped room sensor.
                 "temperature_sensor",
@@ -346,9 +438,34 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
         keeps the HA UI honest. RS-485 / HDC paths are unaffected. The HDC API
         also has a ``version``, so ``_version_exists`` cannot tell them apart.
         """
+        # 듀티 사이클 방은 실내 센서로 판단하니 0.5 도 단위로 골라요. 월패드로는
+        # 그대로 가고 반올림은 월패드가 해요. 'Wall unit' 은 월패드 단위예요.
+        # A duty-cycle room is judged on the room sensor, so its target takes
+        # 0.5 degree steps; the wallpad rounds what it gets.
+        # 'Wall unit' keeps the wallpad's step.
+        state = self._device_info.state
+        if (
+            isinstance(state, dict)
+            and PRESET_DUTY_CYCLE in (state.get("preset_modes") or ())
+            and state.get("preset_mode") not in (None, PRESET_NONE)
+        ):
+            return TARGET_STEP_C
         # 2.0 은 단지가 알려 준 단위를 따라요 (center.py thermostat_step).
         # 2.0 follows the step the complex reports (center.py thermostat_step).
         step = getattr(getattr(self.hub, "api", None), "thermostat_step", None)
         if isinstance(step, (int, float)) and not isinstance(step, bool) and step > 0:
             return float(step)
         return 1.0 if self.hub.cntr_version == SMART_HOME_APP else 0.5
+
+
+def _pulse_at(data: dict | None, key: str = "duty_cycle_pulse_at") -> datetime | None:
+    """저장된 시각이에요 / A saved time (the last pulse by default) as naive
+    local time, or None."""
+    raw = (data or {}).get(key)
+    try:
+        at = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+    if at.tzinfo is not None:
+        at = at.astimezone().replace(tzinfo=None)
+    return at

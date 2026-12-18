@@ -22,7 +22,7 @@ blueprint:
       description: >
         BESTIN 차량 입출차 이벤트 엔티티예요.
         The BESTIN car entries event entity.
-      default: event.bestin_car
+      default: event.bestin_parking
       selector:
         entity:
           filter:

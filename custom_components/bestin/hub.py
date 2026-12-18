@@ -23,6 +23,7 @@ from .const import (
     SMART_HOME_2,
     NEW_BINARY_SENSOR,
     NEW_CLIMATE,
+    NEW_COVER,
     NEW_FAN,
     NEW_LIGHT,
     NEW_SENSOR,
@@ -31,6 +32,7 @@ from .const import (
     NEW_EVENT,
     NEW_LOCK,
     NEW_ALARM,
+    UNITE3_VERSION,
 )
 from .center import BestinCenterAPI
 from .notify import async_clear_unavailable, async_notify_gateway_offline
@@ -38,6 +40,8 @@ from .controller import BestinController
 from .iparkapp import BestinIparkAppAPI
 from .errors import BestinIparkAppError, IparkAppConnectionError
 from .iparkapp_const import CONF_IPARKAPP_SITE, SMART_HOME_APP
+from .unite3 import BestinUnite3API
+from .unite3_client import CONF_UNITE3, Unite3Error
 from .until import check_ip_or_serial
 
 
@@ -77,6 +81,11 @@ class ConnectionManager:
         # The RS-485 bus never goes quiet, so this much silence means the TCP
         # session is dead (half-open). Idea from laz-'s fork.
         self.read_timeout = 30.0
+        # 모르는 헤더로 건너뛴 0x02 를 두 번째 바이트별로 셉니다. 다른
+        # 프로토콜이 들어오면 문제 신고에 그대로 보입니다 (#25).
+        # Skipped 0x02 starts counted by their second byte, so a foreign
+        # protocol on the bus shows up in problem reports.
+        self.skipped_headers: dict[str, int] = {}
         self.constant_packet_length = 10
         self._parse_conn_str()
 
@@ -309,6 +318,9 @@ class ConnectionManager:
                 # them (from siisee11's fork).
                 if not self._is_supported_packet_header(packet[1]):
                     LOGGER.debug("Skipping unsupported packet header: %s", packet.hex())
+                    key = f"{packet[1]:02X}"
+                    if key in self.skipped_headers or len(self.skipped_headers) < 64:
+                        self.skipped_headers[key] = self.skipped_headers.get(key, 0) + 1
                     packet = packet[1:]
                     continue
 
@@ -416,7 +428,8 @@ class BestinHub:
         if self.connection:
             # Ignore brief drops; only a link that stayed down past OFFLINE_GRACE is unavailable.
             return self.connection.is_connected() or not self._offline
-        return True
+        # BESTIN 3.0 turns unavailable after a long server outage (unite3.py).
+        return getattr(self.api, "server_available", True)
     
     @property
     def model(self) -> str:
@@ -438,6 +451,8 @@ class BestinHub:
         """Get the controller version."""
         if CONF_IPARKAPP_SITE in self.entry.data:
             return SMART_HOME_APP
+        if CONF_UNITE3 in self.entry.data:
+            return UNITE3_VERSION
         if CONF_USERNAME in self.entry.data:
             return SMART_HOME_1
         return SMART_HOME_2
@@ -535,6 +550,7 @@ class BestinHub:
         new_device = {
             NEW_BINARY_SENSOR: "bestin_new_binary_sensor",
             NEW_CLIMATE: "bestin_new_climate",
+            NEW_COVER: "bestin_new_cover",
             NEW_FAN: "bestin_new_fan",
             NEW_LIGHT: "bestin_new_light",
             NEW_SENSOR: "bestin_new_sensor",
@@ -740,6 +756,28 @@ class BestinHub:
                 f"Failed to initialize Bestin iParkApp hub. Host: {self.hub_id}. "
                 f"Error: {ex!s}"
             ) from ex
+
+    async def async_initialize_unite3(self) -> None:
+        """베스틴 3.0 게이트웨이 시작 / Start the BESTIN 3.0 gateway.
+
+        Unite3Error (and its login subclasses) propagate unchanged so
+        ``__init__`` can choose between retrying and stopping.
+        """
+        self.api = BestinUnite3API(
+            self.hass,
+            self.entry,
+            self.entity_groups,
+            self.hub_id,
+            self.async_add_device_callback,
+        )
+        try:
+            await self.api.start()
+        except Unite3Error:
+            await self._async_discard_api()
+            raise
+        except Exception as ex:
+            await self._async_discard_api()
+            raise Unite3Error(f"BESTIN 3.0 start failed: {ex!r}") from ex
 
     async def _async_discard_api(self) -> None:
         """실패한 API 객체를 정리합니다 — Tear down a half-started API."""

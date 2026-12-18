@@ -25,14 +25,18 @@ REPO = os.path.join(
 class _Platform(enum.Enum):
     BINARY_SENSOR = "binary_sensor"
     CLIMATE = "climate"
+    COVER = "cover"
     FAN = "fan"
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    TIME = "time"
     BUTTON = "button"
     EVENT = "event"
     LOCK = "lock"
     ALARM_CONTROL_PANEL = "alarm_control_panel"
+    NUMBER = "number"
+    SELECT = "select"
 
 
 class _Placeholder(str):
@@ -80,8 +84,10 @@ for name in (
     "homeassistant.helpers",
     "homeassistant.helpers.dispatcher",
     "homeassistant.helpers.entity_platform",
+    "homeassistant.helpers.entity_registry",
 ):
     _module(name)
+_module("homeassistant.helpers.event", async_track_state_change_event=lambda *a: None)
 _module("homeassistant.const", Platform=_Platform)
 _module("homeassistant.core", callback=lambda f: f, HomeAssistant=object)
 _module("homeassistant.components.sensor", SensorEntity=_SensorEntity)

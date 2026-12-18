@@ -23,14 +23,18 @@ REPO = os.path.join(ROOT, "custom_components", "bestin")
 class _Platform(enum.Enum):
     BINARY_SENSOR = "binary_sensor"
     CLIMATE = "climate"
+    COVER = "cover"
     FAN = "fan"
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    TIME = "time"
     BUTTON = "button"
     EVENT = "event"
     LOCK = "lock"
     ALARM_CONTROL_PANEL = "alarm_control_panel"
+    NUMBER = "number"
+    SELECT = "select"
 
 
 class _Placeholder(str):
@@ -40,6 +44,10 @@ class _Placeholder(str):
         if name.startswith("__"):
             raise AttributeError(name)
         return _Placeholder(f"{self}.{name}")
+
+    def __or__(self, other):
+        # Flags such as ClimateEntityFeature.A | B.
+        return _Placeholder(f"{self}|{other}")
 
 
 class _Stub(types.ModuleType):
@@ -101,8 +109,10 @@ _module(
     ATTR_PRESET_MODES="preset_modes",
     ATTR_CURRENT_TEMPERATURE="current_temperature",
     ATTR_HVAC_ACTION="hvac_action",
-    HVACAction=types.SimpleNamespace(HEATING="heating", IDLE="idle", OFF="off"),
-    HVACMode=types.SimpleNamespace(HEAT="heat", OFF="off"),
+    HVACAction=types.SimpleNamespace(HEATING="heating", IDLE="idle", OFF="off",
+                                     COOLING="cooling", DRYING="drying", FAN="fan"),
+    HVACMode=types.SimpleNamespace(HEAT="heat", OFF="off", COOL="cool", DRY="dry",
+                                   FAN_ONLY="fan_only", AUTO="auto"),
 )
 _module("homeassistant.components.light", ColorMode=_ColorMode)
 _module(
@@ -167,6 +177,25 @@ iparkapp_const = _load("iparkapp_const")
 _load("errors")
 _load("until")
 controller = _load("controller")
+
+
+def new_ctrl():
+    """A bare controller (no __init__) with the duty-cycle state it needs."""
+    ctrl = object.__new__(controller.BestinController)
+    ctrl.hass = None
+    ctrl.queue = controller.AsyncQueue()
+    ctrl.room_sensors = {}
+    ctrl._room_sensor_unsub = {}
+    ctrl._seeded_rooms = set()
+    ctrl._room_last = {}
+    ctrl._room_fed = {}
+    ctrl._room_raw = {}
+    ctrl.duty_cycle = controller.DutyCycleController(
+        send_command=ctrl._send_duty_pulse,
+        on_state_change=ctrl._duty_cycle_changed,
+        refresh=ctrl._read_room_now,
+    )
+    return ctrl
 hub_module = _load("hub")
 sensor = _load("sensor")
 climate = _load("climate")
@@ -191,7 +220,7 @@ def dump_packets():
 
 
 def rs485_sensors(gateway_type):
-    ctrl = object.__new__(controller.BestinController)
+    ctrl = new_ctrl()
     ctrl.gateway_type = gateway_type
     ctrl.hub_id = "hub"
     ctrl.devices = {}
@@ -279,7 +308,22 @@ for label, data, has_version, want in (
     entity = object.__new__(climate.BestinClimate)
     entity.hub = hub
     entity._version_exists = has_version
+    entity._device_info = types.SimpleNamespace(state={})
     check(f"thermostat step on {label}", entity.target_temperature_step, want)
+
+# A duty-cycle room on a preset takes half degrees (judged on the room
+# sensor); on 'none' it keeps the wallpad's whole degrees.
+for preset, want in (("duty_cycle", 0.5), ("away", 0.5), ("none", 1.0)):
+    hub = object.__new__(hub_module.BestinHub)
+    hub.entry = types.SimpleNamespace(data={iparkapp_const.CONF_IPARKAPP_SITE: "x"})
+    entity = object.__new__(climate.BestinClimate)
+    entity.hub = hub
+    entity._version_exists = True
+    entity._device_info = types.SimpleNamespace(state={
+        "preset_modes": ["none", "duty_cycle", "away", "frost"],
+        "preset_mode": preset,
+    })
+    check(f"iPark app step on preset {preset}", entity.target_temperature_step, want)
 
 
 # A new RS-485 install has no saved gateway mode. Setup must finish.
@@ -400,6 +444,13 @@ async def connection_cases():
         [(10, 0x41), (10, 0x41), (6, 0x41), (16, 0x28)],
     )
 
+    # A foreign protocol (02 21 11 ... from #25) is counted by header so the
+    # problem report shows it; the BESTIN packet after it still frames.
+    cm = _socket_cm(bytes.fromhex("022111aa02221100") + bytes(therm))
+    got = await cm.receive()
+    check("foreign frames skipped, thermostat framed", (len(got), got[1]), (16, 0x28))
+    check("skipped headers counted", cm.skipped_headers, {"21": 1, "22": 1})
+
     # Real gas valve packets captured by Kevrik (https://github.com/Kevrik/ha-bestin),
     # including the 02 31 01 / 02 31 81 kind that upstream framed wrongly.
     real_gas = [
@@ -473,7 +524,7 @@ async def connection_cases():
 
 asyncio.run(connection_cases())
 
-ctrl = object.__new__(controller.BestinController)
+ctrl = new_ctrl()
 ctrl.gateway_type = "General"
 ctrl.hub_id = "hub"
 ctrl.devices = {}
@@ -518,7 +569,7 @@ asyncio.run(climate_cases())
 
 
 async def stop_waits():
-    ctrl2 = object.__new__(controller.BestinController)
+    ctrl2 = new_ctrl()
     finished = []
 
     async def worker():
@@ -588,7 +639,7 @@ check("Gen2 on/off light state", lights["1"]["state"], True)
 
 
 async def missing_maker():
-    ctrl3 = object.__new__(controller.BestinController)
+    ctrl3 = new_ctrl()
     queue = {"device_type": "nosuch", "timestamp": 0, "room_id": 0,
              "pos_id": 0, "sub_type": None, "value": True}
     raised = None
@@ -612,7 +663,7 @@ async def unanswered_command():
     logger.addHandler(handler)
     old_level = logger.level
     logger.setLevel(_logging.DEBUG)
-    ctrl4 = object.__new__(controller.BestinController)
+    ctrl4 = new_ctrl()
     ctrl4.make_light_packet = lambda *a: bytes([0x02, 0x31, 0x0D])
     sent = []
 
@@ -663,7 +714,7 @@ ent._device_info.state["hvac_action"] = "heating"
 check("hvac_action read from state", ent.hvac_action, "heating")
 
 # The diagnostics snapshot reads the queue length (it used asyncio.Queue.qsize(); the queue is now a deque).
-ctrl_q = object.__new__(controller.BestinController)
+ctrl_q = new_ctrl()
 ctrl_q.queue = controller.AsyncQueue()
 ctrl_q.gateway_type = "General"
 ctrl_q.room_to_command = {}
@@ -677,7 +728,7 @@ check("diagnostics snapshot counts a queued command", ctrl_q.diagnostics_snapsho
 
 # 0xA1 answers the wallpad's once-a-second 0x21 poll with every room in one packet (clock + 4 bytes per room).
 # Real frame from a 5-room wallpad (the clock reads 09:35). It repeats the per-room 0x91 data, so it only goes to diagnostics.
-ctrl_s = object.__new__(controller.BestinController)
+ctrl_s = new_ctrl()
 ctrl_s.gateway_type = "General"
 ctrl_s.devices = {}
 a1 = bytearray.fromhex("02281da1" "15" "092305" "1118" "00ea" "0156" "00e9" "0214" "00e9" "0156" "00e9" "0114" "00e7" "5f")
@@ -706,7 +757,7 @@ check("an unknown command is still not handled", ctrl_s.handle_device_packet(byt
 # a fixed spec sheet, not a measurement. Real frame from a wallpad with 5 rooms. It must be stored, must NOT
 # be parsed as a 0x91 thermostat status (it once showed up as a 132 C thermostat), and must reach climate limits.
 info_pkt = bytearray.fromhex("022812811205" "1d03" "0528" "100e0416" "0101" "06" "9d")
-ctrl_i = object.__new__(controller.BestinController)
+ctrl_i = new_ctrl()
 ctrl_i.gateway_type = "General"
 ctrl_i.hub_id = "hub"
 ctrl_i.devices = {}
@@ -752,7 +803,7 @@ check("framer accepts the three cut-off unit headers",
       [_ns["_is_supported_packet_header"](h) for h in (0x41, 0x42, 0x43)], [True, True, True])
 check("framer still rejects an unknown header", _ns["_is_supported_packet_header"](0x44), False)
 
-ctrl_c = object.__new__(controller.BestinController)
+ctrl_c = new_ctrl()
 ctrl_c.gateway_type = "General"
 ctrl_c.hub_id = "hub"
 ctrl_c.devices = {}
@@ -790,7 +841,7 @@ check("a real door lock packet still makes a door lock", [k for k in ctrl_c.devi
 
 # Cold water total is a 4-byte BCD field like the other meters (#3). Packets
 # from #3's diagnostics and from upstream's capture used above.
-ctrl_e = object.__new__(controller.BestinController)
+ctrl_e = new_ctrl()
 ctrl_e.gateway_type = "General"
 for hexpkt, want in (
     ("02d1308269800501060286200001960201695200000000030061300000000004001124000000000500055990000000" "29",
@@ -803,7 +854,7 @@ for hexpkt, want in (
 
 # The wallpad occasionally sends the outside temperature (0x42, here 2 C) and the heating controller answers
 # 0xC2 with the temperature and the AI mode. Real reply from the wallpad: 02 28 0a c2 70 | 02 01 32 23 | 88.
-ctrl_o = object.__new__(controller.BestinController)
+ctrl_o = new_ctrl()
 ctrl_o.gateway_type = "General"
 ctrl_o.hub_id = "hub"
 ctrl_o.devices = {}
@@ -815,13 +866,84 @@ check("0xC2 reply is handled", ctrl_o.handle_device_packet(real_c2), True)
 got_o = {d.info.device_type: d.info.state for d in ctrl_o.devices.values()}
 check("only the outside temperature becomes an entity", got_o, {"heating:outsidetemp": 2.0})
 check("the AI mode is kept for the diagnostics", ctrl_o.special_function, {"outside_temp": 2.0, "ai_mode": True})
-check("nothing is kept before the first 0xC2 frame", object.__new__(controller.BestinController).special_function, None)
+check("nothing is kept before the first 0xC2 frame", new_ctrl().special_function, None)
 check("outside temperature with the half-degree and sign bits",
       ctrl_o.parse_special_function(bytearray.fromhex("02280ac27082" "0132" "23" "00"))["outside_temp"], -2.0)
 check("half degree", ctrl_o.parse_special_function(bytearray.fromhex("02280ac27042" "0132" "23" "00"))["outside_temp"], 2.5)
 check("AI mode off", ctrl_o.parse_special_function(bytearray.fromhex("02280ac27002" "0232" "23" "00"))["ai_mode"], False)
 check("a mode outside the valid set is ignored", ctrl_o.parse_special_function(bytearray.fromhex("02280ac27002" "0332" "23" "00")), None)
 check("an outside temperature above 60 is ignored", ctrl_o.parse_special_function(bytearray.fromhex("02280ac2703d" "0132" "23" "00")), None)
+
+# --- duty cycle on RS-485 ---------------------------------------------------
+import asyncio as _aio
+
+ctrl_d = new_ctrl()
+ctrl_d.hub_id = "hub"
+ctrl_d.devices = {}
+ctrl_d.entity_groups = {}
+ctrl_d.timestamp = 0
+ctrl_d.add_device_callback = lambda signal, device: None
+
+
+def _read(on=True, setpoint=22.0, current=21.0):
+    return {"hvac_mode": "heat" if on else "off", "hvac_action": "idle",
+            "set_temperature": setpoint, "current_temperature": current}
+
+
+def _feed(**kw):
+    ctrl_d.set_device("thermostat_1", ctrl_d._thermostat_state(1, _read(**kw)))
+
+
+def _queued():
+    return [(q["sub_type"], q["value"]) for q in ctrl_d.queue.queue]
+
+
+_feed()
+st_d = ctrl_d.devices["bestin_thermostat_1"].info.state
+check("RS-485 thermostat offers the duty-cycle presets",
+      "duty_cycle" in st_d["preset_modes"], True)
+check("RS-485 room settings on", ctrl_d.room_settings(), (True, True))
+_aio.run(ctrl_d.enqueue_command("bestin_thermostat_1", None, preset_mode="duty_cycle"))
+check("preset picked on RS-485", ctrl_d.duty_cycle.has_preset(1), True)
+check("picking duty_cycle sends nothing by itself", _queued(), [])
+# a pulse while on at 22: only the raised setpoint goes out, rounded to 0.5
+_aio.run(ctrl_d._send_duty_pulse(1, "on/22.3"))
+check("pulse sends only what differs", _queued(), [("set_temperature", 22.5)])
+# while that is queued, a stale read is not taken as a change at the wall
+before = ctrl_d.duty_cycle.rooms[1].last_report
+_feed(on=False, setpoint=19.0)
+check("no wall report while a command is queued",
+      ctrl_d.duty_cycle.rooms[1].last_report, before)
+ctrl_d.queue.queue.clear()
+# off: off first, then the user's setpoint
+ctrl_d._room_last[1] = (True, 22.5, 21.0)
+_aio.run(ctrl_d._send_duty_pulse(1, "off/22"))
+check("off goes out first, then the setpoint", _queued(),
+      [("mode", False), ("set_temperature", 22.0)])
+ctrl_d.queue.queue.clear()
+# turning the room off from HA pauses the preset
+ctrl_d._room_last[1] = (True, 22.0, 21.0)
+_aio.run(ctrl_d.enqueue_command("bestin_thermostat_1", None, mode=False))
+check("off from HA pauses the preset", ctrl_d.duty_cycle.rooms[1].paused, True)
+check("off from HA is sent", _queued(), [("mode", False)])
+ctrl_d.queue.queue.clear()
+ctrl_d._room_last[1] = (False, 22.0, 21.0)
+_aio.run(ctrl_d.enqueue_command("bestin_thermostat_1", None, mode=True))
+check("on from HA resumes the preset", ctrl_d.duty_cycle.rooms[1].paused, False)
+check("resume leaves the sending to the controller", _queued(), [])
+# a new target while cycling is the controller's to apply
+_aio.run(ctrl_d.enqueue_command("bestin_thermostat_1", None, set_temperature=23.0))
+check("target while cycling", ctrl_d.duty_cycle.rooms[1].user_setpoint, 23.0)
+check("target while cycling sends nothing now", _queued(), [])
+# the same read every second does not rewrite the state
+_feed(on=True, setpoint=23.0, current=21.2)
+first = ctrl_d.devices["bestin_thermostat_1"].info.state
+check("the same read keeps the same state",
+      ctrl_d._thermostat_state(1, _read(on=True, setpoint=23.0, current=21.2)) is first, True)
+check("restore is available", ctrl_d.restore_duty_cycle_state(2, "eco", 20.0, True), True)
+check("setpoint clamped to the controller range",
+      (setattr(ctrl_d, "heating_info", {"min_temp": 10, "max_temp": 30}),
+       ctrl_d._clamp_setpoint(35.2))[1], 30.0)
 
 print()
 print("FAILURES:", failures if failures else "none")

@@ -32,14 +32,18 @@ REPO = os.path.join(
 class _Platform(enum.Enum):
     BINARY_SENSOR = "binary_sensor"
     CLIMATE = "climate"
+    COVER = "cover"
     FAN = "fan"
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    TIME = "time"
     BUTTON = "button"
     EVENT = "event"
     LOCK = "lock"
     ALARM_CONTROL_PANEL = "alarm_control_panel"
+    NUMBER = "number"
+    SELECT = "select"
 
 
 class _Placeholder(str):
@@ -105,6 +109,7 @@ _module(
     WIND_SPEED="wind_speed",
 )
 _module("homeassistant.core", callback=lambda f: f, HomeAssistant=object)
+_module("homeassistant.exceptions", HomeAssistantError=Exception)
 _module("homeassistant.helpers.entity", Entity=_Entity)
 _module("homeassistant.helpers.device_registry", DeviceInfo=_DeviceInfo)
 _module("homeassistant.components.sensor", SensorEntity=_Entity, DOMAIN="sensor")

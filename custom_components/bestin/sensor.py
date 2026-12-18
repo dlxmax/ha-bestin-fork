@@ -19,7 +19,7 @@ from homeassistant.const import (
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import NEW_SENSOR
+from .const import NEW_SENSOR, UNITE3_VERSION
 from .device import BestinDevice
 from .hub import BestinHub
 
@@ -29,6 +29,7 @@ NO_READING = "-"
 DEVICE_ICON = {
     "light:dcvalue": "mdi:flash",
     "outlet:powercons": "mdi:flash",
+    "electric:powercons": "mdi:flash",
     "electric:realtime": "mdi:home-lightning-bolt",
     "electric:total": "mdi:home-lightning-bolt",
     "gas:realtime": "mdi:gas-burner",
@@ -46,6 +47,7 @@ DEVICE_ICON = {
     # household meter total, "avg_*" is the complex-wide neighbor average.
     # See const.ENERGY_FRIENDLY_LABELS.
     "energy:mineelec": "mdi:home-lightning-bolt",
+    "energy:todayelec": "mdi:lightning-bolt",
     "energy:avgelec": "mdi:home-lightning-bolt",
     "energy:minegas": "mdi:gas-burner",
     "energy:avggas": "mdi:gas-burner",
@@ -62,11 +64,13 @@ DEVICE_CLASS = {
     "light:dcvalue": SensorDeviceClass.POWER,
     "outlet:cutvalue": SensorDeviceClass.POWER,
     "outlet:powercons": SensorDeviceClass.POWER,
+    "electric:powercons": SensorDeviceClass.POWER,
     "electric:realtime": SensorDeviceClass.POWER,
     "electric:total": SensorDeviceClass.ENERGY,
     "gas:total": SensorDeviceClass.GAS,
     "water:total": SensorDeviceClass.WATER,
     "energy:mineelec": SensorDeviceClass.ENERGY,
+    "energy:todayelec": SensorDeviceClass.ENERGY,
     "energy:avgelec": SensorDeviceClass.ENERGY,
     "energy:minegas": SensorDeviceClass.GAS,
     "energy:avggas": SensorDeviceClass.GAS,
@@ -88,6 +92,7 @@ DEVICE_UNIT = {
     "light:dcvalue": UnitOfPower.WATT,
     "outlet:cutvalue": UnitOfPower.WATT,
     "outlet:powercons": UnitOfPower.WATT,
+    "electric:powercons": UnitOfPower.WATT,
     "electric:realtime": UnitOfPower.WATT,
     "electric:total": UnitOfEnergy.KILO_WATT_HOUR,
     "gas:realtime": UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR,
@@ -105,6 +110,7 @@ DEVICE_UNIT = {
     # their local-push *:total counterparts (just via the iparkapp REST API
     # instead of the RS485 gateway), so the units match those above.
     "energy:mineelec": UnitOfEnergy.KILO_WATT_HOUR,
+    "energy:todayelec": UnitOfEnergy.KILO_WATT_HOUR,
     "energy:avgelec": UnitOfEnergy.KILO_WATT_HOUR,
     "energy:minegas": UnitOfVolume.CUBIC_METERS,
     "energy:avggas": UnitOfVolume.CUBIC_METERS,
@@ -146,6 +152,8 @@ TOTAL_INCREASING_TYPES = {
     "electric:total", "gas:total", "heat:total", "hotwater:total", "water:total",
     "energy:mineelec", "energy:minegas", "energy:minewater",
     "energy:minehwater", "energy:mineheat",
+    # 오늘 전기는 자정마다 0 으로 돌아가요. / Today's electricity resets at midnight.
+    "energy:todayelec",
 }
 
 # 순간값 — 갱신마다 오르내릴 수 있습니다.
@@ -153,7 +161,7 @@ TOTAL_INCREASING_TYPES = {
 # Instantaneous readings: can go up or down between updates.
 MEASUREMENT_TYPES = {
     "heating:outsidetemp",
-    "light:dcvalue", "outlet:cutvalue", "outlet:powercons",
+    "light:dcvalue", "outlet:cutvalue", "outlet:powercons", "electric:powercons",
     "electric:realtime", "gas:realtime", "heat:realtime",
     "hotwater:realtime", "water:realtime",
 }
@@ -194,6 +202,7 @@ SUGGESTED_PRECISION = {
     for scope in ("mine", "avg")
     for kind in ("elec", "gas", "water", "hwater", "heat")
 }
+SUGGESTED_PRECISION["energy:todayelec"] = 1
 # 2.0 서버는 난방을 소수 둘째 자리로 줘요 (한 달에 0.14 처럼 작아요).
 # The 2.0 server reports heating to two decimals (monthly totals like 0.14).
 
@@ -247,6 +256,21 @@ async def async_setup_entry(
         )
     )
     async_add_sensor()
+
+    # 듀티 사이클이 있는 경로만 (밸브 열림 시간 설정과 같은 조건).
+    # Only routes with the duty cycle (the same test as the valve open time).
+    from .room_settings import setup_room_settings
+    from .valve_sensor import HeatingValveOpenToday, RoomDuty, RoomValveOpenToday
+
+    setup_room_settings(
+        hass, entry, hub,
+        lambda support: support[1], RoomValveOpenToday, async_add_entities,
+        whole_device=(HeatingValveOpenToday,),
+    )
+    setup_room_settings(
+        hass, entry, hub,
+        lambda support: support[1], RoomDuty, async_add_entities,
+    )
 
 
 class BestinSensor(BestinDevice, SensorEntity):
@@ -330,4 +354,10 @@ class BestinSensor(BestinDevice, SensorEntity):
             # 2.0 난방은 소수 둘째 자리예요. iPark 앱 방식은 그대로 한 자리예요.
             # 2.0 heating has two decimals; the iPark app route keeps one.
             return 2
+        if (precision and self._key.endswith(("water", "gas"))
+                and getattr(self.hub.api, "version", None) == UNITE3_VERSION):
+            # 3.0 의 수도·가스·온수도 소수 둘째 자리예요 (평균도 같게).
+            # 3.0 water, gas and hot water have two decimals (averages shown alike).
+            return 2
         return precision
+

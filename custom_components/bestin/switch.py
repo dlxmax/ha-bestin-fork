@@ -9,12 +9,15 @@ from homeassistant.components.switch import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_ON, STATE_OFF
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import CONF_VERSION, NEW_SWITCH
 from .device import BestinDevice
 from .hub import BestinHub
+from .iparkapp_const import CONF_NIGHT_SETBACK
+from .room_settings import HeatingSetting, RoomSetting, setup_room_settings
 
 DEVICE_ICON = {
     "outlet": "mdi:power-socket",
@@ -55,6 +58,11 @@ async def async_setup_entry(
         )
     )
     async_add_switch()
+    setup_room_settings(
+        hass, entry, hub,
+        lambda support: support[1], RoomBoost, async_add_entities,
+        whole_device=(NightSetbackSwitch,),
+    )
 
 
 class BestinSwitch(BestinDevice, SwitchEntity):
@@ -97,3 +105,53 @@ class BestinSwitch(BestinDevice, SwitchEntity):
                 await self.enqueue_command(switch=STATE_OFF)
         else:
             await self.enqueue_command(False)
+
+
+class NightSetbackSwitch(HeatingSetting, SwitchEntity):
+    """야간 setback 켜기 / Turn the night setback on or off."""
+
+    KEY = "night_setback"
+
+    @property
+    def is_on(self) -> bool:
+        return self.setback.enabled
+
+    async def async_turn_on(self, **kwargs) -> None:
+        self.set_setback(CONF_NIGHT_SETBACK, True, enabled=True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self.set_setback(CONF_NIGHT_SETBACK, False, enabled=False)
+
+
+class RoomBoost(RoomSetting, SwitchEntity):
+    """방 부스트 / Boost a room for the set boost length.
+
+    켜면 그 시간 동안 최대 속도로 데우고 (야간 한도 없이), 끝나면 저절로
+    꺼져요. 끄면 바로 멈춰요. 듀티 사이클 프리셋이 돌고 있는 방에서만 돼요.
+    On heats the room at the fastest rate for the boost length (ignoring the
+    night cap) and turns itself off when the time is up; off stops it at
+    once. Only for a room the duty cycle is running.
+    """
+
+    KEY = "boost"
+    _attr_entity_category = None
+
+    @property
+    def is_on(self) -> bool:
+        return self.hub.api.duty_cycle.boost_until(self.room) is not None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        until = self.hub.api.duty_cycle.boost_until(self.room)
+        return {"ends_at": until.astimezone().isoformat(timespec="seconds") if until else None}
+
+    async def async_turn_on(self, **kwargs) -> None:
+        if not self.hub.api.duty_cycle.start_boost(self.room):
+            raise HomeAssistantError(
+                f"Room {self.room} is not on a duty-cycle preset, so it cannot boost"
+            )
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self.hub.api.duty_cycle.cancel_boost(self.room)
+        self.async_write_ha_state()

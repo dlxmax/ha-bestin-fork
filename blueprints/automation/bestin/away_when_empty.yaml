@@ -1,23 +1,25 @@
 blueprint:
   name: BESTIN — 외출 자동 감지 / Away when home is empty
   description: >
-    가족 모두가 집을 나가면 Away 모드로, 누군가가 돌아오면 Comfort 로 자동 전환.
+    가족 모두가 집을 나가면 외출로, 누군가가 돌아오면 복귀 온도로 자동 전환.
     HA 의 person/device_tracker 엔티티에 의존합니다 (Home Assistant Companion 앱
     또는 라우터 device tracker 등 어떤 출처든 동일하게 동작).
 
     Switches all targeted thermostats to Away when every selected
-    person/tracker is `not_home`, and back to Comfort as soon as any one
-    is `home`. Works with any Home Assistant person/device_tracker entity
+    person/tracker is `not_home`, and back as soon as any one is `home`. Works with any Home Assistant person/device_tracker entity
     (Companion app, router-based tracker, etc.).
 
-    > **참고:** Away 셋포인트 는 16°C (슬로우 듀티 사이클 25분 주기, iparkapp 게이트웨이 한정).
-    > 더 절약하고 싶다면 Vacation (13°C) 로 바꿔도 됩니다 — 다만 누가 빨리
-    > 돌아오면 회복이 느려집니다. 자세한 모드 표는
+    > **참고:** 듀티 사이클 온도조절기는 아래에서 고른 온도로 외출 또는 듀티
+    > 사이클 프리셋을 받고 (예: Vacation 은 외출 13°C, Eco 는 듀티 사이클
+    > 20°C), 다른 온도조절기는 고른 프리셋을 그대로 받아요. 13°C 는 더 아끼지만
+    > 누가 일찍 돌아오면 회복이 느려요. 자세한 모드 표는
     > [iPark 스마트홈 앱 가이드](https://github.com/dlxmax/ha-bestin-fork/blob/main/guide/iparkapp.md#슬로우-듀티-사이클-제어--slow-duty-cycle-control)
     > 참조.
-    > Away setpoint is 16°C (25-min slow duty cycle on iparkapp). For deeper
-    > savings switch to Vacation (13°C), but recovery will be slower if
-    > someone returns soon. Mode table in the
+    > Duty-cycle thermostats get the Away or Duty cycle preset at the
+    > temperature picked below (Vacation means Away at 13°C, Eco means Duty
+    > cycle at 20°C); other thermostats get the picked preset itself. 13°C
+    > saves more, but recovery is slower if someone returns soon. Mode table
+    > in the
     > [iPark Smarthome App guide](https://github.com/dlxmax/ha-bestin-fork/blob/main/guide/iparkapp.md#슬로우-듀티-사이클-제어--slow-duty-cycle-control).
 
   domain: automation
@@ -81,6 +83,29 @@ mode: single
 max_exceeded: silent
 
 variables:
+  target_var: !input target_climates
+  # 대상(엔티티·기기·영역)을 climate 엔티티 목록으로 / The target as a list
+  # of climate entities (it may name entities, devices or areas).
+  climates: >
+    {% set t = target_var %}
+    {% set ids = [t.entity_id] if t.entity_id is string else (t.entity_id | default([]) | list) %}
+    {% set devs = [t.device_id] if t.device_id is string else (t.device_id | default([]) | list) %}
+    {% set areas = [t.area_id] if t.area_id is string else (t.area_id | default([]) | list) %}
+    {% set ns = namespace(out=ids) %}
+    {% for d in devs %}{% set ns.out = ns.out + (device_entities(d) | list) %}{% endfor %}
+    {% for a in areas %}{% set ns.out = ns.out + (area_entities(a) | list) %}{% endfor %}
+    {{ ns.out | select('match', 'climate\\.') | unique | list }}
+  # 예전 프리셋 → 듀티 사이클 방의 프리셋과 온도. 듀티 사이클이 없는
+  # 온도조절기는 예전 프리셋을 그대로 받아요.
+  # Old preset -> the preset and temperature on a duty-cycled room.
+  # Thermostats without a duty cycle get the old preset as before.
+  duty_map:
+    comfort: [duty_cycle, 22]
+    eco: [duty_cycle, 20]
+    sleep: [duty_cycle, 17]
+    boost: [duty_cycle, 23]
+    away: [away, 16]
+    vacation: [away, 13]
   presence_list: !input presence_entities
   away_preset_var: !input away_preset
   return_preset_var: !input return_preset
@@ -98,15 +123,59 @@ action:
           - condition: template
             value_template: "{{ anyone_home }}"
         sequence:
-          - service: climate.set_preset_mode
-            target: !input target_climates
-            data:
-              preset_mode: "{{ return_preset_var }}"
+          - variables:
+              wanted: "{{ return_preset_var }}"
+          - repeat:
+              for_each: "{{ climates }}"
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: >
+                        {{ 'duty_cycle' in (state_attr(repeat.item, 'preset_modes') or []) }}
+                  then:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        preset_mode: "{{ duty_map[wanted][0] }}"
+                    - action: climate.set_temperature
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        temperature: "{{ duty_map[wanted][1] }}"
+                  else:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        preset_mode: "{{ wanted }}"
       - conditions:
           - condition: template
             value_template: "{{ not anyone_home }}"
         sequence:
-          - service: climate.set_preset_mode
-            target: !input target_climates
-            data:
-              preset_mode: "{{ away_preset_var }}"
+          - variables:
+              wanted: "{{ away_preset_var }}"
+          - repeat:
+              for_each: "{{ climates }}"
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: >
+                        {{ 'duty_cycle' in (state_attr(repeat.item, 'preset_modes') or []) }}
+                  then:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        preset_mode: "{{ duty_map[wanted][0] }}"
+                    - action: climate.set_temperature
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        temperature: "{{ duty_map[wanted][1] }}"
+                  else:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        preset_mode: "{{ wanted }}"

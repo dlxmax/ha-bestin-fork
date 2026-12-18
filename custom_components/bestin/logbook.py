@@ -13,7 +13,6 @@ from collections.abc import Callable
 from datetime import datetime
 
 from homeassistant.components.logbook import (
-    LOGBOOK_ENTRY_ENTITY_ID,
     LOGBOOK_ENTRY_ICON,
     LOGBOOK_ENTRY_MESSAGE,
     LOGBOOK_ENTRY_NAME,
@@ -59,13 +58,10 @@ def async_describe_events(
     @callback
     def async_describe_car_event(event: Event) -> dict[str, str]:
         data = event.data
-        row = {
-            LOGBOOK_ENTRY_NAME: "BESTIN Car",
+        return {
+            LOGBOOK_ENTRY_NAME: "BESTIN Parking",
             LOGBOOK_ENTRY_MESSAGE: car_message(data),
             LOGBOOK_ENTRY_ICON: ICONS.get(data.get("event_type"), "mdi:car"),
         }
-        if entity_id := data.get("entity_id"):
-            row[LOGBOOK_ENTRY_ENTITY_ID] = entity_id
-        return row
 
     async_describe_event(DOMAIN, EVENT_BESTIN_CAR, async_describe_car_event)

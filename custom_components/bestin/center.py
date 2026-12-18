@@ -5,10 +5,11 @@ import xmltodict
 import xml.etree.ElementTree as ET
 import aiohttp
 import json
+import math
 import time
 from collections import deque
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
 from homeassistant.components.climate.const import (
@@ -72,6 +73,9 @@ from .const import (
     V2_LOBBY_DOORS_PATH,
     V2_SITE_PATH,
     V2_ENERGY_PATH,
+    V2_ENERGY_DAILY_PATH,
+    V2_ENERGY_DAILY_BACKFILL,
+    V2_ENERGY_DAILY_RECENT,
     V2_ENERGY_KINDS,
     V2_ENERGY_COMPLEX_AVG_KINDS,
     ENERGY_FRIENDLY_LABELS,
@@ -87,24 +91,42 @@ from .const import (
     CAR_REGULAR_LIMIT,
 )
 from .v2_account import v2_account_login
+from .notify import async_clear_unavailable, async_notify_unavailable
 from .iparkapp_const import (
     ENERGY_POLL_MINUTE,
     ROOM_PROBE_RANGE,
     THERMOSTAT_IDLE_POLL_SECONDS,
     THERMOSTAT_POLL_SECONDS,
     room_temp_sensor_key,
+    CONF_DUTY_PULSE_ORDER,
+    night_setback_from_options,
+    slab_upkeep_from_options,
+    room_night_pulses,
+    CONF_BOOST_MINUTES,
+    room_valve_open_minutes,
 )
-from .room_sensor import room_sensor_celsius, room_temperature
+from .daily_stats import async_import_electricity, daily_electricity
+from .room_sensor import (
+    room_sensor_reading,
+    room_temperature,
+    seed_room_history,
+)
 from .duty_cycle import (
     PRESET_MODES_DEFAULT,
+    PRESET_MODES_DUTY,
     PRESET_NONE,
-    PRESET_PROFILES,
     DutyCycleController,
+    preset_setpoint,
 )
 
 # 듀티 사이클 상태를 climate 속성으로 보여 주는 키 / Duty-cycle keys shown
 # as climate attributes (the same keys as on the iPark app route).
-DUTY_CYCLE_KEYS = ("duty_cycle_period_s", "duty_cycle_pct", "duty_cycle_phase")
+DUTY_CYCLE_KEYS = (
+    "duty_cycle_valve_open_s", "duty_cycle_rest_s", "duty_cycle_pct", "duty_cycle_phase",
+    "duty_cycle_night_setback", "duty_cycle_upkeep", "duty_cycle_wallpad_offset",
+    "duty_cycle_sensor_quiet_min", "duty_cycle_control_temp",
+    "duty_cycle_trim", "duty_cycle_boost_until",
+)
 
 # 상태 읽기 사이 간격(초)이에요. 시작할 때 한꺼번에 보내면 단지 서버가
 # result:fail 을 돌려줬어요.
@@ -123,6 +145,10 @@ class ServerReplyError(Exception):
     """단지 서버의 HTTP 오류와 서버가 보낸 내용.
     An HTTP error from the complex server, with what the server said."""
 
+    def __init__(self, message: str, status: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 async def reply_json(response) -> Any:
     """응답을 JSON 으로 읽어요. HTTP 오류면 서버가 보낸 본문을 담아 알려요.
@@ -135,9 +161,28 @@ async def reply_json(response) -> Any:
             body = ""
         raise ServerReplyError(
             f"HTTP {response.status} from the complex server"
-            + (f": {body}" if body else "")
+            + (f": {body}" if body else ""),
+            response.status,
         )
     return await response.json(content_type=None)
+
+
+# 서버가 이만큼 계속 안 받아 주면 엔티티를 사용 불가로 하고 알림을 띄워요.
+# After this long without a good reply, entities go unavailable and a
+# notification goes up.
+OUTAGE_GRACE_SECONDS = 300
+OUTAGE_CHECK_SECONDS = 60
+
+
+def server_down(ex: Exception) -> bool:
+    """서버가 안 받아 준 실패 (시간 초과, 연결 실패, 401) 인지.
+    A failure that says the server is down or refusing us (timeout, no
+    connection, 401), not that a device is missing."""
+    if isinstance(ex, ServerReplyError):
+        return ex.status == 401
+    return isinstance(
+        ex, (asyncio.TimeoutError, TimeoutError, aiohttp.ClientConnectionError)
+    )
 
 
 def why(ex: Exception) -> str:
@@ -167,6 +212,15 @@ class CenterAPIv2:
         # failure and again on recovery, keyed by f"{feature}/{room}"
         # (the ventil/gas log noise in issue #24).
         self.feature_status_failed: set[str] = set()
+        # 서버가 안 받아 주기 시작한 때 (monotonic) 와 이유. 오래가면 엔티티를
+        # 사용 불가로 하고 알림을 띄워요 (_check_outage).
+        # When the server stopped giving good replies (monotonic) and why; a
+        # long outage makes entities unavailable with a notification.
+        self.server_available = True
+        self.outages = 0
+        self._down_since: float | None = None
+        self._down_reason = ""
+        self._login_refused = ""
         # 읽기에 실패하면 다음 조회(기본 30분)까지 기다리지 않고 1분 뒤 한 번
         # 더 읽어요. 실패한 것만, 한 번만 다시 읽어서 서버에 부담이 없어요.
         # 키 → 예약 취소 함수.
@@ -192,13 +246,18 @@ class CenterAPIv2:
         self.thermostat_running: bool = False
         # 설정 범위 밖이라 방이 아닌 줄 (예: "6"). / Rows that are not rooms.
         self.thermostat_ignored: set[str] = set()
-        # 옵션에서 고른 방 온도 센서 (방 번호 → entity_id).
-        # Room temperature sensors from the options (room -> entity_id).
+        # 방마다 고른 온도계 (방 번호 → entity_id). 온도조절기 기기 페이지의
+        # 선택 엔티티가 옵션에 저장해요.
+        # Each room's thermometer (room -> entity_id), saved in the options by
+        # the select entity on the thermostat device page.
         self.room_sensors: dict[int, str] = {
             room: entity_id
             for room in ROOM_PROBE_RANGE
             if (entity_id := (entry.options or {}).get(room_temp_sensor_key(room)))
         }
+        # 방마다 센서 구독 해제 함수 / Each room's sensor unsubscribe.
+        self._room_sensor_unsub: dict[int, Any] = {}
+        self._seeded_rooms: set[int] = set()
         # 방별 온도조절기(2.0 "division")의 슬로우 듀티 사이클이에요. iPark 앱
         # 방식과 같은 제어기라, 프리셋을 고르면 그 방을 분 단위로 켰다 껐다 해요.
         # The slow duty cycle for per-room thermostats (2.0 "division"). The
@@ -207,6 +266,14 @@ class CenterAPIv2:
         self.duty_cycle = DutyCycleController(
             send_command=self._send_duty_pulse,
             on_state_change=self._duty_cycle_changed,
+            pulse_order=(entry.options or {}).get(CONF_DUTY_PULSE_ORDER),
+            room_pulse_min=room_valve_open_minutes((entry.options or {})),
+            night_setback=night_setback_from_options((entry.options or {})),
+            slab_upkeep=slab_upkeep_from_options((entry.options or {})),
+            room_night_pulses=room_night_pulses((entry.options or {})),
+            boost_minutes=(entry.options or {}).get(CONF_BOOST_MINUTES),
+            refresh=self._read_room_now,
+            link_up=lambda: self.server_available,
         )
         # 예전 설정에서 월패드 IP 를 넣었으면 엘리베이터 호출을 켰다는 뜻이에요.
         # An old setup with a wallpad IP opted in to elevator calls.
@@ -217,6 +284,8 @@ class CenterAPIv2:
         self.site_categories: set[str] | None = None
         # refs/site 의 site_energy (에너지 종류 수) / energy kinds the complex has.
         self.site_energy: int = 0
+        # 하루 단위 전기를 한 번 다 채웠나 / Daily electricity filled in once.
+        self.daily_energy_filled = False
         # 공동현관 문 id → 로비폰 표시 이름. / Lobby door id -> lobby phone name.
         self.lobby_doors: dict[str, str] = {}
         # 공동현관 목록을 읽었는지 / Whether the lobby door list has been read.
@@ -540,6 +609,7 @@ class CenterAPIv2:
         """
         ok = await self._fetch_v2_energy()
         if ok:
+            await self._fetch_v2_daily_energy()
             return
         key = "energy"
         if key in self.feature_status_retry:
@@ -568,6 +638,10 @@ class CenterAPIv2:
         if not isinstance(row, dict):
             self._note_failure_once("energy", f"Unexpected energy reply: {str(rows)[:200]}")
             return False
+        return self._apply_energy_row(row)
+
+    def _apply_energy_row(self, row: dict) -> bool:
+        """한 달 행을 센서로 / One month's row into the sensors (3.0 too)."""
         self._note_recovered_once("energy", "Energy usage")
         now = datetime.now()
         try:
@@ -600,6 +674,35 @@ class CenterAPIv2:
                 if isinstance(value, (int, float)):
                     self.set_device("energy", 1, f"{scope}_{kind}", float(value))
         return True
+
+    async def _fetch_v2_daily_energy(self) -> None:
+        """오늘 전기와 하루 단위 통계 / Today's electricity and the daily
+        statistics. Not retried: the next hourly read catches up."""
+        limit = V2_ENERGY_DAILY_RECENT if self.daily_energy_filled else V2_ENERGY_DAILY_BACKFILL
+        base = self.entry.data[CONF_SESSION][CONF_URL]
+        try:
+            async with self.session.get(
+                f"{base}{V2_ENERGY_DAILY_PATH.format(limit=limit)}",
+                headers=self._v2_headers(),
+            ) as response:
+                rows = await reply_json(response)
+        except Exception as ex:
+            LOGGER.debug("Could not read daily energy: %s", why(ex))
+            return
+        await self._apply_daily_energy(daily_electricity(rows))
+
+    async def _apply_daily_energy(self, days: dict) -> None:
+        """날짜별 전기를 센서와 통계로 / Daily electricity into the sensor
+        and the statistics (3.0 too)."""
+        # 자정 직후엔 오늘 행이 아직 없어요. / Just after midnight there is
+        # no row for today yet.
+        self.set_device("energy", 1, "today_elec", days.get(date.today(), 0.0))
+        try:
+            await async_import_electricity(self.hass, days)
+        except Exception as ex:  # noqa: BLE001
+            LOGGER.warning("Could not save daily electricity statistics: %s", ex)
+            return
+        self.daily_energy_filled = True
 
     def _car_unique_id(self) -> str:
         """차량 이벤트 엔티티의 unique_id (initial_device 와 같은 규칙).
@@ -852,7 +955,11 @@ class CenterAPIv2:
             return
         if self.session_refresh_failures:
             LOGGER.info("Session refresh recovered (ID/password login)")
+            # 토큰이 끊겼을 수 있으니 바로 다 읽어요 / The token may have
+            # lapsed; read everything now instead of at the next poll.
+            self.hass.create_task(self._v2_device_status())
         self.session_refresh_failures = 0
+        self._login_refused = ""
         LOGGER.debug("Session refreshed (ID/password login)")
         if isinstance(args, datetime):
             self.last_sess_refresh = datetime.now()
@@ -870,6 +977,12 @@ class CenterAPIv2:
         5 min; one error until it recovers.
         """
         self.session_refresh_failures += 1
+        if not self._login_refused:
+            self._login_refused = (
+                f"the login has been refused since {datetime.now():%H:%M} "
+                f"({reason}). If the official app can't log in either, the "
+                "server is having trouble"
+            )
         delay = (
             FEATURE_STATUS_RETRY_SECONDS if self.session_refresh_failures == 1
             else SESSION_REFRESH_RETRY_SECONDS
@@ -997,6 +1110,21 @@ class CenterAPIv2:
             "devices": len(getattr(self, "devices", {}) or {}),
         }
 
+    async def _put_feature(self, device_type: str, room_id: int, data: dict) -> Any:
+        """명령 하나를 보내고 응답을 돌려줘요 / Send one command, return the reply.
+
+        전송만 해요. 3.0 은 이것만 바꿔요 (unite3.py).
+        Transport only; 3.0 replaces just this (unite3.py).
+        """
+        url = f"{self.entry.data[CONF_SESSION][CONF_URL]}/v2/api/features/{device_type}/{room_id}/apply"
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": V2_USER_AGENT,
+            "access-token": self.entry.data[CONF_SESSION]["access-token"],
+        }
+        async with self.session.put(url=url, headers=headers, json=data) as response:
+            return await reply_json(response)
+
     async def request_feature_command(
         self, device_type: str, room_id: int, unit: str, value: dict | str,
         pulse: bool = False,
@@ -1008,12 +1136,6 @@ class CenterAPIv2:
         pulse marks a duty-cycle on/off: logged at debug only and not read
         back at once (duty-cycled rooms are read every 5 min anyway).
         """
-        url = f"{self.entry.data[CONF_SESSION][CONF_URL]}/v2/api/features/{device_type}/{room_id}/apply"
-        headers = {
-            "Content-Type": "application/json",
-            "User-Agent": V2_USER_AGENT,
-            "access-token": self.entry.data[CONF_SESSION]["access-token"],
-        }
         data = {"unit": unit, "state": value}
         
         if device_type == "ventil":
@@ -1060,33 +1182,34 @@ class CenterAPIv2:
             refresh_unit = f"room{room_id}"
             data = {"unit": refresh_unit, "state": state}
             room_id = 1
-            url = f"{self.entry.data[CONF_SESSION][CONF_URL]}/v2/api/features/thermostat/1/apply"
 
         try:
-            async with self.session.put(url=url, headers=headers, json=data) as response:
-                resp = await reply_json(response)
-                result_status = self.result_after_request(resp)
+            resp = await self._put_feature(device_type, room_id, data)
+            self._server_answered()
+            result_status = self.result_after_request(resp)
 
-                if response.status == 200 and result_status == "ok" and pulse:
-                    LOGGER.debug(f"Duty cycle: {data['unit']}={data['state']}")
-                elif response.status == 200 and result_status == "ok":
-                    LOGGER.info(f"{device_type} in room {room_id} set to {data['unit']}={data['state']}.")
-                    await self.fetch_feature_status(device_type, room_id, refresh_unit)
-                    if device_type == "thermostat":
-                        # HA 에서 바꾼 방은 5분 뒤 다시 읽어요 (iPark 앱 방식과 같아요).
-                        # A room changed from HA is read again in 5 min
-                        # (as on the iPark app route).
-                        key = self._read_key(device_type, room_id, refresh_unit)
-                        self.thermostat_next[key] = min(
-                            self.thermostat_next.get(key, 0.0),
-                            time.monotonic() + THERMOSTAT_POLL_SECONDS,
-                        )
-                else:
-                    LOGGER.warning(
-                        f"Failed to set {device_type} in room {room_id} to "
-                        f"{data['unit']}={data['state']}. Response: {resp}"
+            if result_status == "ok" and pulse:
+                LOGGER.debug(f"Duty cycle: {data['unit']}={data['state']}")
+            elif result_status == "ok":
+                LOGGER.info(f"{device_type} in room {room_id} set to {data['unit']}={data['state']}.")
+                await self.fetch_feature_status(device_type, room_id, refresh_unit)
+                if device_type == "thermostat":
+                    # HA 에서 바꾼 방은 5분 뒤 다시 읽어요 (iPark 앱 방식과 같아요).
+                    # A room changed from HA is read again in 5 min
+                    # (as on the iPark app route).
+                    key = self._read_key(device_type, room_id, refresh_unit)
+                    self.thermostat_next[key] = min(
+                        self.thermostat_next.get(key, 0.0),
+                        time.monotonic() + THERMOSTAT_POLL_SECONDS,
                     )
+            else:
+                LOGGER.warning(
+                    f"Failed to set {device_type} in room {room_id} to "
+                    f"{data['unit']}={data['state']}. Response: {resp}"
+                )
         except Exception as ex:
+            if server_down(ex):
+                self._server_failed(why(ex))
             LOGGER.error(
                 f"Error setting {device_type} in room {room_id} to "
                 f"{data['unit']}={data['state']}: {why(ex)}"
@@ -1108,21 +1231,39 @@ class CenterAPIv2:
         """백오프 중이 아니면 참 / True unless the read is backed off."""
         return time.monotonic() >= self.read_next_try.get(key, 0.0)
 
-    def _note_read_result(self, key: str, feature_name: str, ok: bool) -> None:
-        """읽기 결과로 백오프를 정해요 / Update the backoff from a read's result."""
+    def _note_read_result(
+        self, key: str, feature_name: str, ok: bool | None, give_up: bool = False
+    ) -> None:
+        """읽기 결과로 백오프를 정해요 / Update the backoff from a read's result.
+
+        ok 가 None 이면 서버 쪽 실패라 기기 탓으로 세지 않아요. give_up 이면
+        한 번도 안 읽힌 것은 HA 를 다시 시작할 때까지 더 묻지 않아요.
+        ok None is a server-side failure and does not count against the
+        device. With give_up, a read that has never worked stops until Home
+        Assistant restarts (a command that reads it back successfully
+        brings it back).
+        """
         if ok:
             self.read_ever_ok.add(key)
             self.read_fail_streak.pop(key, None)
             if self.read_next_try.pop(key, None) is not None:
                 LOGGER.info(f"{feature_name} ({key}) answered, back to normal reads")
             return
-        if key in self.read_ever_ok:
+        if ok is None or key in self.read_ever_ok:
             return
         streak = self.read_fail_streak.get(key, 0) + 1
         self.read_fail_streak[key] = streak
         if streak < READ_BACKOFF_THRESHOLD:
             return
         first = key not in self.read_next_try
+        if give_up:
+            self.read_next_try[key] = math.inf
+            if first:
+                LOGGER.warning(
+                    f"{feature_name} ({key}) has never answered ({streak} failed "
+                    "reads); not reading it again until Home Assistant restarts"
+                )
+            return
         self.read_next_try[key] = time.monotonic() + READ_BACKOFF_SECONDS
         (LOGGER.info if first else LOGGER.debug)(
             f"{feature_name} ({key}) has never answered ({streak} failed reads), "
@@ -1159,13 +1300,14 @@ class CenterAPIv2:
         after startup). If the retry fails too, one error; everything after
         that is debug until it recovers.
         """
-        if key in self.feature_status_failed or (
+        if not self.server_available or key in self.feature_status_failed or (
             not retry and key in self.feature_status_retry
         ):
             LOGGER.debug(f"Still failing to get {feature_name} status ({key}): {reason}")
         elif retry:
             self.feature_status_failed.add(key)
-            LOGGER.error(
+            # 한 번도 안 된 기기는 경고만 / Only a warning for one that never worked.
+            (LOGGER.error if key in self.read_ever_ok else LOGGER.warning)(
                 f"Failed to get {feature_name} status ({key}), "
                 f"also on the retry a minute later: {reason}"
             )
@@ -1181,104 +1323,132 @@ class CenterAPIv2:
     ) -> bool:
         """Read one feature's status; False if the read failed."""
         ok = await self._read_feature_status(feature_name, room_id, unit, retry)
-        self._note_read_result(self._read_key(feature_name, room_id, unit), feature_name, ok)
-        return ok
+        self._note_read_result(
+            self._read_key(feature_name, room_id, unit), feature_name, ok,
+            # 난방은 서버가 잠깐 이상해도 계속 물어요 / Heating keeps the hourly read.
+            give_up=feature_name != "thermostat",
+        )
+        return bool(ok)
 
-    async def _read_feature_status(
-        self, feature_name: str, room_id: int, unit: str | None, retry: bool
-    ) -> bool:
+    # ------------------------------------------------------------ outages
+
+    @callback
+    def _server_failed(self, reason: str) -> None:
+        """서버가 안 받아 준 요청 / A request the server did not take."""
+        if self._down_since is None:
+            self._down_since = time.monotonic()
+        self._down_reason = reason
+
+    @callback
+    def _server_answered(self) -> None:
+        """서버가 답했어요 (기기 실패라도) / The server replied, even if a
+        device did not."""
+        self._down_since = None
+        if self.server_available:
+            return
+        self.server_available = True
+        LOGGER.info("The complex server answers again")
+        async_clear_unavailable(self.hass, self.entry)
+        self._outage_changed()
+
+    @callback
+    def _check_outage(self, _now=None) -> None:
+        """오래 안 되면 사용 불가와 알림 / Unavailable, with a notification,
+        after a long outage; _server_answered undoes it."""
+        since = self._down_since
+        if (
+            not self.server_available
+            or since is None
+            or time.monotonic() - since < OUTAGE_GRACE_SECONDS
+        ):
+            return
+        self.server_available = False
+        self.outages += 1
+        reason = self._login_refused or self._down_reason
+        LOGGER.warning(
+            f"No good reply from the complex server for "
+            f"{int((time.monotonic() - since) // 60)} min, marking entities "
+            f"unavailable: {reason}"
+        )
+        async_notify_unavailable(self.hass, self.entry, reason)
+        self._outage_changed()
+
+    @callback
+    def _outage_changed(self) -> None:
+        for device in list(self.devices.values()):
+            device.update_callbacks()
+
+    async def _get_feature_reply(
+        self, feature_name: str, room_id: int, unit: str | None
+    ) -> Any:
+        """한 기능의 상태 응답 (2.0 모양) / One feature's status reply, 2.0-shaped.
+
+        전송만 해요. 3.0 은 이것만 바꿔요 (unite3.py). HTTP 오류면
+        ServerReplyError 로 서버가 보낸 본문을 알려요.
+        Transport only; 3.0 replaces just this (unite3.py). An HTTP error
+        raises ServerReplyError carrying the server's body.
+        """
         url = f"{self.entry.data[CONF_SESSION][CONF_URL]}/v2/api/features/{feature_name}/{room_id}/apply"
         headers = {
             "Content-Type": "application/json",
             "User-Agent": V2_USER_AGENT,
             "access-token": self.entry.data[CONF_SESSION]["access-token"],
         }
-        
+        params = {"unit": unit} if unit else None
+        async with self.session.get(url=url, headers=headers, params=params) as response:
+            return await reply_json(response)
+
+    async def _read_feature_status(
+        self, feature_name: str, room_id: int, unit: str | None, retry: bool
+    ) -> bool | None:
         ok = False
         key = self._read_key(feature_name, room_id, unit)
         try:
-            params = {"unit": unit} if unit else None
-            async with self.session.get(url=url, headers=headers, params=params) as response:
-                if response.status >= 400:
-                    # 상태 줄만으로는 이유를 알 수 없어서 서버가 보낸 본문을 남겨요
-                    # (예: 월패드 연결 시간 초과). The status line alone says
-                    # nothing; the body does (e.g. a timeout reaching the wallpad).
-                    body = (await response.text(errors="replace")).strip()[:200]
-                    self._note_read_failure(
-                        key, feature_name,
-                        f"HTTP {response.status} from the complex server: {body}",
-                        retry,
-                    )
-                    return False
-                resp = await response.json(content_type=None)
-                result_status = self.result_after_request(resp)
+            resp = await self._get_feature_reply(feature_name, room_id, unit)
+        except Exception as ex:
+            # 상태 줄만으로는 이유를 알 수 없어서 서버가 보낸 본문을 남겨요
+            # (예: 월패드 연결 시간 초과). The status line alone says
+            # nothing; the body does (e.g. a timeout reaching the wallpad).
+            down = server_down(ex)
+            if down:
+                self._server_failed(why(ex))
+            else:
+                self._server_answered()
+            self._note_read_failure(key, feature_name, why(ex), retry)
+            return None if down else False
+        self._server_answered()
+        try:
+            result_status = self.result_after_request(resp)
 
-                if response.status == 200 and result_status == "ok":
-                    if key in self.feature_status_failed:
-                        self.feature_status_failed.discard(key)
-                        LOGGER.info(f"{feature_name} status read recovered ({key})")
-                    elif retry:
-                        LOGGER.debug(f"{feature_name} status read on the retry ({key})")
-                    LOGGER.debug(f"Fetched feature status: {resp}")
-                    ok = True
-                    if feature_name == "smartlight":
-                        units = [
-                            unit for map in resp["map"]
-                            if map["units"] is not None
-                            for unit in map["units"]
-                        ]
-                    else:
-                        units = resp["units"]
-                    
-                    for unit in units:
-                        if feature_name == "smartlight":
-                            unit_last = unit["unit"]
-                            unit_state = {
-                                ATTR_STATE: unit["state"] == "on",
-                                ColorMode.BRIGHTNESS: int(unit["dimming"]) if unit["dimming"] != "null" else None,
-                                ColorMode.COLOR_TEMP: int(unit["color"]) if unit["color"] != "null" else None,
-                            }
-                        else:
-                            unit_last = unit["unit"][-1]
-                            unit_state = unit["state"]
-                            if feature_name == "ventil":
-                                self.ventil_units[room_id] = unit["unit"]
-                                # 공식 앱: 막 켠 뒤의 "on" 은 미풍, "unknown" 은
-                                # 꺼짐으로 보입니다. The official app shows the
-                                # "on" reported right after power-on as low and
-                                # "unknown" as off.
-                                unit_state = {"on": SPEED_STR_LOW, "unknown": "off"}.get(
-                                    unit_state, unit_state
-                                )
-
-                        if feature_name in ["light", "smartlight", "livinglight", "gas", "doorlock"]:
-                            self._parse_common_status(feature_name, room_id, unit_last, unit_state)
-                        if feature_name == "doorlock":
-                            self.doorlock_units[room_id] = unit["unit"]
-                            self.doorlock_states[room_id] = unit_state
-                        if feature_name == "mode":
-                            # 서버 상태 그대로 둬요: "normal" (해제), "unoccupied"
-                            # (외출방범), "occupied" (재택방범). 알람 패널이 바꿔 보여요.
-                            # Kept as the server says it: "normal" (off),
-                            # "unoccupied" (away), "occupied" (at-home
-                            # security). The alarm panel maps it.
-                            self.mode_units[room_id] = unit["unit"]
-                            self.mode_states[room_id] = unit_state
-                            self.set_device("mode", room_id, None, unit_state)
-                            continue
-                        if hasattr(self, name := f"_parse_{feature_name}_status"):
-                            getattr(self, name)(room_id, unit_last, unit_state)
+            if result_status == "ok":
+                if key in self.feature_status_failed:
+                    self.feature_status_failed.discard(key)
+                    LOGGER.info(f"{feature_name} status read recovered ({key})")
+                elif retry:
+                    LOGGER.debug(f"{feature_name} status read on the retry ({key})")
+                LOGGER.debug(f"Fetched feature status: {resp}")
+                ok = True
+                if feature_name == "smartlight":
+                    units = [
+                        unit for map in resp["map"]
+                        if map["units"] is not None
+                        for unit in map["units"]
+                    ]
                 else:
-                    # 공식 앱도 result:fail 에 알림을 띄워요. 클라우드가 기기에
-                    # 닿지 못했다는 뜻이에요.
-                    # The official app alerts on result:fail too: the cloud
-                    # could not reach the device.
-                    self._note_read_failure(
-                        key, feature_name,
-                        "the cloud couldn't reach the device (result: fail; the "
-                        f"official app shows an error too). Response: {resp}",
-                        retry,
-                    )
+                    units = resp["units"]
+                
+                self._apply_feature_units(feature_name, room_id, units)
+            else:
+                # 공식 앱도 result:fail 에 알림을 띄워요. 클라우드가 기기에
+                # 닿지 못했다는 뜻이에요.
+                # The official app alerts on result:fail too: the cloud
+                # could not reach the device.
+                self._note_read_failure(
+                    key, feature_name,
+                    "the cloud couldn't reach the device (result: fail; the "
+                    f"official app shows an error too). Response: {resp}",
+                    retry,
+                )
         except Exception as ex:
             if ok:
                 LOGGER.error(f"Error reading {feature_name} status ({key}): {why(ex)}")
@@ -1287,6 +1457,53 @@ class CenterAPIv2:
                     key, feature_name, why(ex), retry
                 )
         return ok
+
+    def _apply_feature_units(
+        self, feature_name: str, room_id: int, units: list[dict]
+    ) -> None:
+        """읽은 unit 들을 기기 상태로 넣어요 / Put read units into device state.
+
+        3.0 의 MQTT 알림도 같은 모양으로 바꿔서 여기로 보내요 (unite3.py).
+        3.0 MQTT pushes come here too, reshaped the same way (unite3.py).
+        """
+        for unit in units:
+            if feature_name == "smartlight":
+                unit_last = unit["unit"]
+                unit_state = {
+                    ATTR_STATE: unit["state"] == "on",
+                    ColorMode.BRIGHTNESS: int(unit["dimming"]) if unit["dimming"] != "null" else None,
+                    ColorMode.COLOR_TEMP: int(unit["color"]) if unit["color"] != "null" else None,
+                }
+            else:
+                unit_last = unit["unit"][-1]
+                unit_state = unit["state"]
+                if feature_name == "ventil":
+                    self.ventil_units[room_id] = unit["unit"]
+                    # 공식 앱: 막 켠 뒤의 "on" 은 미풍, "unknown" 은
+                    # 꺼짐으로 보입니다. The official app shows the
+                    # "on" reported right after power-on as low and
+                    # "unknown" as off.
+                    unit_state = {"on": SPEED_STR_LOW, "unknown": "off"}.get(
+                        unit_state, unit_state
+                    )
+
+            if feature_name in ["light", "smartlight", "livinglight", "gas", "doorlock"]:
+                self._parse_common_status(feature_name, room_id, unit_last, unit_state)
+            if feature_name == "doorlock":
+                self.doorlock_units[room_id] = unit["unit"]
+                self.doorlock_states[room_id] = unit_state
+            if feature_name == "mode":
+                # 서버 상태 그대로 둬요: "normal" (해제), "unoccupied"
+                # (외출방범), "occupied" (재택방범). 알람 패널이 바꿔 보여요.
+                # Kept as the server says it: "normal" (off),
+                # "unoccupied" (away), "occupied" (at-home
+                # security). The alarm panel maps it.
+                self.mode_units[room_id] = unit["unit"]
+                self.mode_states[room_id] = unit_state
+                self.set_device("mode", room_id, None, unit_state)
+                continue
+            if hasattr(self, name := f"_parse_{feature_name}_status"):
+                getattr(self, name)(room_id, unit_last, unit_state)
 
     async def process_features(self, features: list[dict]):
         """Process a list of features."""
@@ -1360,7 +1577,7 @@ class CenterAPIv2:
         # 듀티 사이클 방은 꺼진 구간에도 난방 중으로 쳐요 (iPark 앱 방식과 같아요).
         # A duty-cycled room counts as heating even in its off phase.
         if room is not None and room.isdigit():
-            if self.duty_cycle.is_active_for(int(room)):
+            if self.duty_cycle.has_preset(int(room)):
                 return True
         elif self.duty_cycle.any_active():
             return True
@@ -1421,52 +1638,163 @@ class CenterAPIv2:
             await self.fetch_v2_energy()
 
     def _track_room_sensors(self) -> None:
-        """옵션에서 고른 방 온도 센서를 따라가요 / Follow the mapped room sensors.
+        """고른 방 온도 센서를 따라가요 / Follow the mapped room sensors.
 
         센서 값은 바뀔 때마다 바로 반영돼서 단지 서버에 요청을 더 하지 않아요.
         Sensor changes apply as they happen, with no extra server requests.
         """
-        if not self.room_sensors:
+        for room in list(self.room_sensors):
+            self._follow_room_sensor(room)
+        if self.room_sensors:
+            LOGGER.info(
+                "Using room sensors for %s",
+                ", ".join(f"room {r}: {e}" for r, e in sorted(self.room_sensors.items())),
+            )
+
+    def _follow_room_sensor(self, room: int) -> None:
+        """한 방의 센서를 (다시) 구독 / (Re)subscribe one room's sensor."""
+        if (unsub := self._room_sensor_unsub.pop(room, None)) is not None:
+            unsub()
+        entity_id = self.room_sensors.get(room)
+        if entity_id is None:
             return
-        self.tasks.append(
-            async_track_state_change_event(
-                self.hass, list(self.room_sensors.values()), self._room_sensor_changed
+        self._room_sensor_unsub[room] = async_track_state_change_event(
+            self.hass, [entity_id], self._room_sensor_changed
+        )
+
+    def _seed_room(self, room: int, device_key: str) -> None:
+        """방 하나의 월패드 차이를 기록에서 배우기 시작 / Start learning one
+        room's wallpad difference from the recorder (once per sensor)."""
+        self._seeded_rooms.add(room)
+        device = self.devices.get(device_key)
+        climate = (
+            er.async_get(self.hass).async_get_entity_id(
+                "climate", DOMAIN, device.unique_id
+            )
+            if device is not None
+            else None
+        )
+        self.hass.async_create_task(
+            seed_room_history(
+                self.hass, self.duty_cycle, room, self.room_sensors[room], climate
             )
         )
-        LOGGER.info(
-            "Using room sensors for %s",
-            ", ".join(f"room {r}: {e}" for r, e in sorted(self.room_sensors.items())),
-        )
+
+    def room_settings(self) -> tuple[bool, bool]:
+        """기기 페이지에 둘 방별 설정 / Per-room settings for the device page:
+        (thermometer, valve open time). Both are for the rooms that duty
+        cycle: every 1.0 room, and per-room (division) 2.0 thermostats."""
+        return self.duty_capable, self.duty_capable
+
+    @property
+    def duty_capable(self) -> bool:
+        """듀티 사이클을 하나 / Does this home duty cycle? 1.0 rooms always;
+        2.0 only with per-room (division) thermostats."""
+        return self.version == SMART_HOME_1 or bool(self.thermostat_division)
+
+    @property
+    def _room_type(self) -> str:
+        """방 온도조절기 종류 / The room thermostat's device type: 1.0 says
+        temper, 2.0 thermostat."""
+        return "temper" if self.version == SMART_HOME_1 else "thermostat"
+
+    def set_room_sensor(self, room: int, entity_id: str | None) -> None:
+        """기기 페이지에서 방 온도계를 바꿈 / The device page picked a room's
+        thermometer (None = the wallpad). Applies at once, no reload."""
+        if self.room_sensors.get(room) == entity_id:
+            return
+        device = self.devices.get(f"{BRAND_PREFIX}_{self._room_type}_{room}")
+        if entity_id:
+            self.room_sensors[room] = entity_id
+            if device is not None and isinstance(device.info.state, dict):
+                # 월패드 값을 남겨 둬야 다시 월패드로 돌아갈 수 있어요.
+                # Keep the wallpad's reading, so going back to it works.
+                state = device.info.state
+                state.setdefault("wallpad_temperature", state.get(ATTR_CURRENT_TEMPERATURE))
+                state["temperature_sensor"] = entity_id
+            # 다른 센서라 배운 차이는 버려요 / A different sensor: drop
+            # what was learned about the old one.
+            self.duty_cycle.clear_sensor(room)
+            self._seeded_rooms.discard(room)
+            self._follow_room_sensor(room)
+            self._apply_room_sensor(room, self.hass.states.get(entity_id))
+            return
+        self.room_sensors.pop(room, None)
+        self._follow_room_sensor(room)
+        self.duty_cycle.clear_sensor(room)
+        self._seeded_rooms.discard(room)
+        if device is None or not isinstance(device.info.state, dict):
+            return
+        state = dict(device.info.state)
+        state.pop("temperature_sensor", None)
+        wallpad = state.pop("wallpad_temperature", None)
+        if wallpad is not None:
+            state[ATTR_CURRENT_TEMPERATURE] = wallpad
+        self.set_device(self._room_type, room, None, state)
 
     @callback
     def _room_sensor_changed(self, event: Event) -> None:
         entity_id = event.data["entity_id"]
         for room, mapped in self.room_sensors.items():
             if mapped == entity_id:
-                self._apply_room_sensor(room, room_sensor_celsius(event.data.get("new_state")))
+                self._apply_room_sensor(room, event.data.get("new_state"))
 
-    def _apply_room_sensor(self, room: int, temp: float | None) -> None:
-        self.duty_cycle.set_sensor_temp(room, temp)
-        device = self.devices.get(f"{BRAND_PREFIX}_thermostat_{room}")
+    def _apply_room_sensor(self, room: int, sensor_state) -> None:
+        self.duty_cycle.set_sensor_temp(room, *room_sensor_reading(sensor_state))
+        device = self.devices.get(f"{BRAND_PREFIX}_{self._room_type}_{room}")
         if device is None or not isinstance(device.info.state, dict):
             return  # 첫 읽기 전이에요. 읽기가 값을 넣어요. / Before the first read.
         state = device.info.state
         shown = room_temperature(
-            self.hass, temp,
+            self.hass, self.duty_cycle.room_temp(room),
             state.get("wallpad_temperature"),
             state.get(ATTR_CURRENT_TEMPERATURE),
         )
-        self.set_device("thermostat", room, None, {**state, ATTR_CURRENT_TEMPERATURE: shown})
+        self.set_device(self._room_type, room, None, {**state, ATTR_CURRENT_TEMPERATURE: shown})
 
     # ------------------------------------------------------------------
-    # 슬로우 듀티 사이클 / Slow duty cycle (per-room 2.0 thermostats)
+    # 슬로우 듀티 사이클 / Slow duty cycle (1.0 rooms, per-room 2.0 thermostats)
     # ------------------------------------------------------------------
 
     async def _send_duty_pulse(self, room: int, ctrl: str) -> None:
         """제어기가 보내는 켜기/끄기 / An on/off pulse from the controller."""
+        await self._send_room(room, ctrl, pulse=True)
+
+    async def _send_room(self, room: int, ctrl: str, pulse: bool = False) -> None:
+        """방 하나에 "on/23" 같은 명령 / Send "on/23"-style to one room."""
+        if self.version == SMART_HOME_1:
+            # 1.0 은 0.5 도 단위예요. 켜는 온도(월패드 +1)는 그 단위로 맞춰요.
+            # 1.0 takes 0.5 degree steps; the pulse setpoint (wallpad + 1) is
+            # rounded to that.
+            verb, _, temp = ctrl.partition("/")
+            try:
+                ctrl = f"{verb}/{round(float(temp) * 2) / 2:g}"
+            except ValueError:
+                pass
+            await self.request_home_device(
+                "temper", room, f"room{room}", ctrl, pulse=pulse
+            )
+            return
         await self.request_feature_command(
-            "thermostat", room, f"room{room}", ctrl, pulse=True
+            "thermostat", room, f"room{room}", ctrl, pulse=pulse
         )
+
+    async def _read_room_now(self, room: int) -> None:
+        """명령 전후에 그 방을 읽어요 / Read a room before and after each
+        command (the controller follows a change just made at the wall and
+        confirms the command took)."""
+        if self.version == SMART_HOME_1:
+            await self.fetch_device_status("temper", room)
+            return
+        await self.fetch_feature_status("thermostat", 1, f"room{room}")
+
+    async def read_duty_rooms(self, _now=None) -> None:
+        """1.0: 프리셋이 걸린 방을 5분마다 읽어요 / 1.0: read the rooms on a
+        preset every 5 min (the normal poll is every 30 min), so the wallpad
+        reading and changes at the wall stay fresh, as on 2.0."""
+        for room in sorted(self.duty_cycle.rooms):
+            if self.duty_cycle.has_preset(room):
+                await self.fetch_device_status("temper", room)
 
     def _duty_fields(self, room: int) -> dict:
         """방 상태에 넣을 프리셋과 듀티 사이클 값 / Preset and duty-cycle
@@ -1475,20 +1803,20 @@ class CenterAPIv2:
         fields: dict[str, Any] = {"preset_mode": st.preset if st else PRESET_NONE}
         if st is None:
             return fields
-        profile = PRESET_PROFILES[st.preset]
-        if profile.cycle_period_s > 0:
-            fields["duty_cycle_period_s"] = profile.cycle_period_s
-            fields["duty_cycle_pct"] = round(st.target_duty_pct, 1)
-            if st.last_sent_phase is not None:
-                fields["duty_cycle_phase"] = "on" if st.last_sent_phase else "off"
+        telemetry = self.duty_cycle.telemetry(room)
+        if telemetry:
+            fields.update(telemetry)
+        if self.duty_cycle.has_preset(room):
             # 켜는 구간에는 월패드가 올린 온도를 보여 주니 사용자 온도로 바꿔요.
-            # The wallpad echoes the raised pulse setpoint; show the user's.
+            # 쉬는 프리셋도 기억한 목표를 보여 줘요.
+            # The wallpad echoes the raised pulse setpoint; show the user's,
+            # also for a paused preset.
             fields[SERVICE_SET_TEMPERATURE] = st.user_setpoint
         return fields
 
     def _set_thermostat_fields(self, room: int, **fields: Any) -> None:
         """읽기를 기다리지 않고 방 상태를 고쳐요 / Update a room's state now."""
-        device = self.devices.get(f"{BRAND_PREFIX}_thermostat_{room}")
+        device = self.devices.get(f"{BRAND_PREFIX}_{self._room_type}_{room}")
         if device is None or not isinstance(device.info.state, dict):
             return
         state = {
@@ -1496,13 +1824,14 @@ class CenterAPIv2:
         }
         state.update(self._duty_fields(room))
         state.update(fields)
-        self.set_device("thermostat", str(room), None, state)
+        self.set_device(self._room_type, str(room), None, state)
 
     def _duty_cycle_changed(self, room: int, _state: Any) -> None:
         self._set_thermostat_fields(room)
 
     def restore_duty_cycle_state(
-        self, room: int, preset: str, setpoint: float | None = None
+        self, room: int, preset: str, setpoint: float | None = None,
+        heating: bool = False, pulse_at: datetime | None = None,
     ) -> bool:
         """HA 재시작 후 프리셋 복원 / Restore a room's preset after a restart.
 
@@ -1511,9 +1840,9 @@ class CenterAPIv2:
         Called by climate.py with the state RestoreEntity recovered. Only
         per-room (2.0) thermostats have a duty cycle.
         """
-        if not self.thermostat_division:
+        if not self.duty_capable:
             return False
-        return self.duty_cycle.restore_room(room, preset, setpoint)
+        return self.duty_cycle.restore_room(room, preset, setpoint, heating, pulse_at)
 
     async def _thermostat_command(self, room: int, kwargs: dict | None) -> bool:
         """프리셋과 듀티 사이클 방의 명령 / Presets, and commands for a
@@ -1522,31 +1851,26 @@ class CenterAPIv2:
         preset = kwargs.get("preset_mode") or kwargs.get("preset")
         if preset is not None:
             profile = self.duty_cycle.set_preset(room, preset)
-            if profile.cycle_period_s == 0:
+            if not profile.active:
                 # 'none' 은 그 온도로 켜기만 해요. / 'none' just turns on at its temperature.
-                await self.request_feature_command(
-                    "thermostat", room, f"room{room}",
-                    f"on/{profile.canonical_setpoint_c:g}",
-                )
+                await self._send_room(room, f"on/{profile.canonical_setpoint_c:g}")
             return True
         raw = kwargs.get("room")
         if not isinstance(raw, str) or "/" not in raw:
             return False
         parts = raw.split("/")
         active = self.duty_cycle.is_active_for(room)
-        if parts[0] == "off":
-            if active:
-                # 끄면 프리셋도 끝나요. 그대로 두면 다음 주기에 다시 켜요.
-                # Turning a room off ends its preset; otherwise the next
-                # cycle would turn it back on.
-                self.duty_cycle.set_preset(room, PRESET_NONE)
-            return False
         try:
             target = float(parts[1])
-        except ValueError:
+        except (IndexError, ValueError):
+            return False
+        if parts[0] == "off":
+            # 끄면 프리셋은 쉬어요. 켜면 다시 돌아요.
+            # Turning a room off pauses its preset; turning it on resumes it.
+            self.duty_cycle.turn_off(room, target)
             return False
         self.duty_cycle.set_setpoint(room, target)
-        if active:
+        if active or self.duty_cycle.resume(room, target):
             # 다음 주기 판단에 쓰여요. / The controller applies it on its next tick.
             self._set_thermostat_fields(
                 room, **{ATTR_HVAC_MODE: HVACMode.HEAT, SERVICE_SET_TEMPERATURE: target}
@@ -1554,21 +1878,29 @@ class CenterAPIv2:
             return True
         return False
 
-    async def fetch_feature_list(self):
-        """Fetch the list of available features."""
+    async def _get_feature_list(self) -> Any:
+        """기기 목록 응답 (2.0 모양) / The device list reply, 2.0-shaped.
+
+        전송만 해요. 3.0 은 이것만 바꿔요 (unite3.py).
+        Transport only; 3.0 replaces just this (unite3.py).
+        """
         url = f"{self.entry.data[CONF_SESSION][CONF_URL]}/v2/api/features/apply"
         headers = {
             "Content-Type": "application/json",
             "User-Agent": V2_USER_AGENT,
             "access-token": self.entry.data[CONF_SESSION]["access-token"],
         }
+        async with self.session.get(url=url, headers=headers) as response:
+            return await reply_json(response)
+
+    async def fetch_feature_list(self):
+        """Fetch the list of available features."""
         
         # 이 목록이 없으면 기기가 하나도 안 생겨서 오류로 남겨요. 복구될
         # 때까지 한 번만이에요. / Without this list no device appears, so it
         # is an error; once until it recovers.
         try:
-            async with self.session.get(url=url, headers=headers) as response:
-                resp = await reply_json(response)
+            resp = await self._get_feature_list()
         except Exception as ex:
             self._note_failure_once(
                 "features", f"Could not read the device list: {why(ex)}", LOGGER.error
@@ -1656,6 +1988,13 @@ class BestinCenterAPI(CenterAPIv2):
             async_track_time_interval(self.hass, refresh_session, refresh_session_interval),
             async_track_time_interval(self.hass, device_status, device_status_interval)
         ]
+        if version_suffix == "1":
+            self.tasks.append(async_track_time_interval(
+                self.hass, self.read_duty_rooms,
+                timedelta(seconds=THERMOSTAT_POLL_SECONDS),
+            ))
+            self._track_room_sensors()
+            self.duty_cycle.start(self.hass)
         if version_suffix == "2":
             self.tasks += [
                 async_track_time_interval(
@@ -1665,6 +2004,10 @@ class BestinCenterAPI(CenterAPIv2):
                 async_track_time_change(
                     self.hass, self.read_energy_on_the_hour,
                     minute=ENERGY_POLL_MINUTE, second=0,
+                ),
+                async_track_time_interval(
+                    self.hass, self._check_outage,
+                    timedelta(seconds=OUTAGE_CHECK_SECONDS),
                 ),
             ]
             if self.car_poll == CAR_POLL_FAST:
@@ -1681,6 +2024,9 @@ class BestinCenterAPI(CenterAPIv2):
             for task in self.tasks:
                 task()
             self.tasks = []
+        for unsub in self._room_sensor_unsub.values():
+            unsub()
+        self._room_sensor_unsub = {}
         # 켜는 구간인 방은 사용자 온도로 돌려놓고 멈춰요 (iPark 앱 방식과 같아요).
         # Rooms mid-pulse go back to the user's setpoint before stopping.
         await self.duty_cycle.stop()
@@ -1713,12 +2059,12 @@ class BestinCenterAPI(CenterAPIv2):
         if len(parts) > 4:
             pos_id = int(parts[4])
             sub_type = parts[3]
-        # 방별 온도조절기(2.0)는 iPark 앱 방식과 같은 듀티 사이클을 써요.
-        # Per-room (2.0) thermostats use the iPark app route's duty cycle.
+        # 1.0 방과 방별 온도조절기(2.0)는 iPark 앱 방식과 같은 듀티 사이클을 써요.
+        # 1.0 rooms and per-room (2.0) thermostats use the iPark app route's
+        # duty cycle.
         if (
-            device_type == "thermostat"
-            and self.version != SMART_HOME_1
-            and self.thermostat_division
+            device_type == self._room_type
+            and self.duty_capable
             and await self._thermostat_command(room_id, kwargs)
         ):
             return
@@ -1726,11 +2072,10 @@ class BestinCenterAPI(CenterAPIv2):
         # Other thermostats: a preset only sends its temperature.
         if kwargs and ("preset_mode" in kwargs or "preset" in kwargs):
             preset = kwargs.get("preset_mode") or kwargs.get("preset")
-            profile = PRESET_PROFILES.get(preset)
-            if profile is None:
+            value = preset_setpoint(preset)
+            if value is None:
                 LOGGER.warning("Unknown preset %r ignored", preset)
                 return
-            value = profile.canonical_setpoint_c
             sub_type = SERVICE_SET_TEMPERATURE
             kwargs = None  # handled
         if kwargs:
@@ -1860,7 +2205,14 @@ class BestinCenterAPI(CenterAPIv2):
         device_info = device.info
         if device_uid not in self.entity_groups.get(device_platform, []):
             signal = PLATFORM_SIGNAL_MAP[device_platform]
+            before_add = device_info.state
             self.add_device_callback(signal, device)
+            if device_info.state is not before_add:
+                # 엔티티를 추가하면서 상태가 바뀌었어요 (재시작 전 프리셋 복원).
+                # 그쪽이 더 새로우니 덮어쓰지 않아요.
+                # Adding the entity changed the state (it restored the preset
+                # from before the restart). That is newer, so keep it.
+                return
 
         if device_info.state != status:
             device_info.state = status
@@ -1930,38 +2282,63 @@ class BestinCenterAPI(CenterAPIv2):
             ATTR_HVAC_MODE: HVACMode.HEAT if status_parts[0] == "on" else HVACMode.OFF,
             SERVICE_SET_TEMPERATURE: float(status_parts[1]),
             ATTR_CURRENT_TEMPERATURE: current,
-            # 표준 HA preset_mode. 방별 온도조절기(2.0)는 듀티 사이클, 그 밖에는
-            # 그 온도를 보내기만 해요.
-            # Standard HA preset_mode: a duty cycle on per-room (2.0)
-            # thermostats, elsewhere just the preset's temperature.
-            "preset_modes": list(PRESET_MODES_DEFAULT),
         }
+        self._room_status(
+            "thermostat", unit_num, status_parts, status_value,
+            bool(self.thermostat_division),
+        )
+
+    def _room_status(
+        self, device_type: str, unit_num: str, status_parts: list[str],
+        status_value: dict, duty_ok: bool,
+    ) -> None:
+        """방 온도조절기 읽기 마무리 / Finish a room thermostat read: presets,
+        the room sensor and the duty cycle. 2.0 thermostat and 1.0 temper
+        rows share it; ``duty_ok`` says whether this home duty cycles."""
+        current = status_value[ATTR_CURRENT_TEMPERATURE]
         room = int(unit_num) if str(unit_num).isdigit() else None
-        duty = self.thermostat_division and room is not None
+        duty = duty_ok and room is not None
+        # 듀티 사이클 방(1.0, 방별 2.0)은 듀티 사이클 프리셋, 그 밖에는 예전
+        # 프리셋이고 그 온도를 보내기만 해요.
+        # Duty-cycled rooms (1.0, per-room 2.0) get the duty-cycle presets;
+        # others keep the old list, where a preset just sends its temperature.
+        status_value["preset_modes"] = list(
+            PRESET_MODES_DUTY if duty else PRESET_MODES_DEFAULT
+        )
         if duty:
             # 제어기는 월패드 온도로 켜는 온도를 정해요 (월패드가 자기 센서로 판단해요).
-            # The controller sets its pulse from the wallpad's own reading.
+            # 벽에서 바꾼 것도 여기서 알아차려요.
+            # The controller sets its pulse from the wallpad's own reading,
+            # and notices changes made at the wall from this read.
             self.duty_cycle.upsert_current_temp(room, current)
+            self.duty_cycle.wall_report(
+                room, status_parts[0] == "on", float(status_parts[1])
+            )
         if room in self.room_sensors:
             # 고른 센서 값을 보여 주고 월패드 값은 속성으로 남겨요.
             # Show the mapped sensor; keep the wallpad's reading as an attribute.
             entity_id = self.room_sensors[room]
-            existing = self.devices.get(f"{BRAND_PREFIX}_thermostat_{unit_num}")
+            existing = self.devices.get(f"{BRAND_PREFIX}_{device_type}_{unit_num}")
             previous = (
                 existing.info.state.get(ATTR_CURRENT_TEMPERATURE)
                 if existing is not None and isinstance(existing.info.state, dict)
                 else None
             )
-            sensor_temp = room_sensor_celsius(self.hass.states.get(entity_id))
-            self.duty_cycle.set_sensor_temp(room, sensor_temp)
+            self.duty_cycle.set_sensor_temp(
+                room, *room_sensor_reading(self.hass.states.get(entity_id))
+            )
             status_value["wallpad_temperature"] = current
             status_value["temperature_sensor"] = entity_id
+            # 센서가 조용하면 제어기가 쓰는 추정값이 보여요.
+            # With the sensor quiet, the controller's estimate shows.
             status_value[ATTR_CURRENT_TEMPERATURE] = room_temperature(
-                self.hass, sensor_temp, current, previous
+                self.hass, self.duty_cycle.room_temp(room), current, previous
             )
         if duty:
             status_value.update(self._duty_fields(room))
-        self.set_device("thermostat", unit_num, None, status_value)
+        self.set_device(device_type, unit_num, None, status_value)
+        if duty and room in self.room_sensors and room not in self._seeded_rooms:
+            self._seed_room(room, f"{BRAND_PREFIX}_{device_type}_{unit_num}")
 
     def _parse_temper_status(
         self, device_number: int, unit_num: str, unit_status: str
@@ -1972,11 +2349,13 @@ class BestinCenterAPI(CenterAPIv2):
             ATTR_HVAC_MODE: HVACMode.HEAT if status_parts[0] == "on" else HVACMode.OFF,
             SERVICE_SET_TEMPERATURE: float(status_parts[1]),
             ATTR_CURRENT_TEMPERATURE: float(status_parts[2]),
-            # 표준 HA preset_mode 지원 (듀티 사이클 없이 setpoint 만 변경).
-            # Standard HA preset_mode (setpoint-only; no duty-cycle modulation on this gateway).
-            "preset_modes": list(PRESET_MODES_DEFAULT),
         }
-        self.set_device("temper", unit_num, None, status_value)
+        # 1.0 방도 2.0 방별 온도조절기처럼 듀티 사이클을 해요.
+        # 1.0 rooms duty cycle like per-room 2.0 thermostats.
+        self._room_status(
+            "temper", unit_num, status_parts, status_value,
+            self.version == SMART_HOME_1,
+        )
     
     def _parse_ventil_status(
         self, device_number: int, unit_num: str, unit_status: str
@@ -2124,9 +2503,16 @@ class BestinCenterAPI(CenterAPIv2):
         await self._v1_fetch_status(url, params, device_type, device_number)
     
     async def request_home_device(
-        self, device_type: str, room_id: int, unit: str, value: str
+        self, device_type: str, room_id: int, unit: str, value: str,
+        pulse: bool = False,
     ):
-        """Request a home device."""
+        """Request a home device.
+
+        pulse 는 듀티 사이클이 보내는 켜기/끄기예요. debug 로만 남기고 바로
+        다시 읽지 않아요 (제어기가 직접 읽어 확인해요).
+        pulse marks a duty-cycle on/off: logged at debug only and not read
+        back here (the controller reads the room back itself).
+        """
         params = {
             "req_name": "remote_access_livinglight"
                 if device_type == "light" and room_id == 0 else f"remote_access_{device_type}",
@@ -2145,7 +2531,9 @@ class BestinCenterAPI(CenterAPIv2):
                 resp = await response.text()
                 result_status = self.result_after_request(resp)
 
-                if response.status == 200 and result_status == "ok":
+                if response.status == 200 and result_status == "ok" and pulse:
+                    LOGGER.debug(f"Duty cycle: {unit}={value}")
+                elif response.status == 200 and result_status == "ok":
                     LOGGER.info(f"{device_type} in room {room_id} set to {unit}={value}.")
                     await self.fetch_device_status(device_type, room_id)
                 else:

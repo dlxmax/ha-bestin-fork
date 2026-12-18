@@ -67,7 +67,7 @@ class BestinCarEvent(BestinDevice, EventEntity):
     def __init__(self, device, hub: BestinHub):
         """Initialize the event entity."""
         super().__init__(device, hub)
-        # 기기 이름 ("BESTIN Car") 을 그대로 써요. / Takes the device's name.
+        # 기기 이름 ("BESTIN Parking") 을 그대로 써요. / Takes the device's name.
         self._attr_name = None
 
     async def async_added_to_hass(self):
@@ -88,10 +88,16 @@ class BestinCarEvent(BestinDevice, EventEntity):
             }
             self._trigger_event(record["event"], data)
             self.async_write_ha_state()
+            # entity_id 는 일부러 빼요. 넣으면 번호판 줄이 엔티티에 묶여서,
+            # recorder 에서 엔티티를 빼면 그 줄도 함께 사라져요. 기기만 적어도
+            # 번호판 줄은 기기 페이지에 남아요.
+            # Deliberately no entity_id: it would tie the plate row to the
+            # entity, and excluding the entity from the recorder (to drop its
+            # bare "entered" and restart "unavailable" rows) would drop the
+            # plate row too. Naming the device keeps it on the device page.
             self.hass.bus.async_fire(
                 EVENT_BESTIN_CAR,
                 {
-                    "entity_id": self.entity_id,
                     "device_id": self.device_entry.id if self.device_entry else None,
                     "event_type": record["event"],
                     **data,

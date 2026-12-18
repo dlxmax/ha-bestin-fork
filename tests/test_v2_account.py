@@ -119,7 +119,7 @@ _fake(
     UNDEFINED=UNDEFINED,
     Schema=lambda d: d,
     Required=lambda key, default=UNDEFINED: ("required", key, default),
-    Optional=lambda key, default=UNDEFINED: ("optional", key, default),
+    Optional=lambda key, default=UNDEFINED, description=None: ("optional", key, default),
 )
 for _name in (
     "xmltodict",
@@ -369,7 +369,7 @@ async def main():
     flow = new_flow()
     res = await flow.async_step_user()
     check("Smart Home integration listed first", res["menu_options"],
-          ["center", "local", "iparkapp"])
+          ["center", "unite3", "local", "iparkapp"])
     res = await flow.async_step_center({"version": const.CONF_VERSION_2})
     check("2.0 menu order", res["menu_options"],
           ["center_v2_account", "center_v2_register", "center_v2"])
@@ -643,6 +643,21 @@ for lang, label in (("en", "iPark Smarthome App (old)"),
 report_src = open(f"{REPO}/report.py", encoding="utf-8").read()
 for key in ("v2_account_id", "v2_account_password", "v2_account_url"):
     check(f"diagnostics redact {key}", f'"{key}"' in report_src, True)
+
+# --- options: duty-cycle pulse order on every gateway ------------------------
+import types as _types
+_cf = config_flow
+for label, data in (
+    ("RS-485", {}),
+    ("1.0", {_cf.CONF_SESSION: {}, _cf.CONF_USERNAME: "u"}),
+    ("2.0", {_cf.CONF_SESSION: {}}),
+    ("3.0", {_cf.CONF_UNITE3: {}}),
+    ("iPark app", {_cf.CONF_IPARKAPP_SITE: "s"}),
+):
+    handler = _cf.OptionsFlowHandler.__new__(_cf.OptionsFlowHandler)
+    handler.entry = _types.SimpleNamespace(data=data, options={})
+    keys = [m[1] for m in handler.get_data_schema()]
+    check(f"options: {label} shows pulse order", _cf.CONF_DUTY_PULSE_ORDER in keys, True)
 
 print("\nall passed" if not failures else f"\nFAILURES: {failures}")
 sys.exit(1 if failures else 0)

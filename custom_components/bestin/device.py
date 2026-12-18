@@ -8,7 +8,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.core import callback
 
-from .const import DOMAIN, FRIENDLY_TYPE_NAMES, HUB_DEVICE_TYPES, MAIN_DEVICES
+from .const import DOMAIN, ENTITY_NAMES, FRIENDLY_TYPE_NAMES, HUB_DEVICE_TYPES, MAIN_DEVICES
 from .until import formatted_name
 
 # HA 2026.8 이후 DeviceInfo 는 via_device 대신 via_device_id 를 받습니다.
@@ -51,7 +51,7 @@ class BestinBase:
 
         ``identifiers`` keep the raw, version-stable type string so that an
         upgrade does not orphan existing devices in the registry. ``name`` uses
-        the friendly label so the UI shows e.g. "BESTIN Light" instead of the
+        the friendly label so the UI shows e.g. "BESTIN Lights" instead of the
         internal "BESTIN Livinglight".
 
         MAIN_DEVICES (도어락 / 외출 모드 / 환기 등 세대에 하나뿐인 장치) 는
@@ -121,7 +121,9 @@ class BestinDevice(BestinBase, Entity):
         # label instead. Colon sub-types like 'elevator:up' would all
         # collapse to the same label, so they keep their original name.
         device_type = self._device_info.device_type
-        if device_type in MAIN_DEVICES and ":" not in device_type:
+        if device_type in ENTITY_NAMES:
+            self._attr_name = ENTITY_NAMES[device_type]
+        elif device_type in MAIN_DEVICES and ":" not in device_type:
             self._attr_name = _friendly_type_label(device_type)
         else:
             self._attr_name = self._device_info.name

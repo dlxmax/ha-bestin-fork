@@ -28,7 +28,6 @@ from homeassistant.const import (
 import homeassistant.helpers.config_validation as cv
 from homeassistant.loader import async_get_integration
 
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
@@ -64,6 +63,17 @@ from .const import (
     DEFAULT_CAR_POLL,
 )
 from .v2_account import v2_account_base_url, v2_account_login
+from .unite3_client import (
+    CONF_UNITE3,
+    PADS,
+    Unite3AlreadyRegistered,
+    Unite3AuthError,
+    Unite3Client,
+    Unite3Error,
+    Unite3NeedsRegistration,
+    aes_password,
+    new_device_id,
+)
 from .iparkapp import fetch_directory
 from .report import (
     build_issue_url,
@@ -80,9 +90,9 @@ from .iparkapp_const import (
     DEFAULT_POLL_INTERVAL,
     LOGIN_DATA_PATH,
     LOGIN_LANDING_PATH,
-    ROOM_PROBE_RANGE,
     USER_AGENT,
-    room_temp_sensor_key,
+    CONF_DUTY_PULSE_ORDER,
+    ROOM_SETTING_PREFIXES,
 )
 
 
@@ -164,7 +174,7 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_menu(
             step_id="user",
             # 대부분 스마트홈 연동을 써요. / Most people use the Smart Home integration.
-            menu_options=["center", "local", "iparkapp"],
+            menu_options=["center", "unite3", "local", "iparkapp"],
         )
 
     async def async_step_local(
@@ -553,6 +563,7 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         description_placeholders = {
             "err": "", "report": "", "center_guide_url": CENTER_GUIDE_URL,
+            "server_example": "https://xxx.hdc-smart.com",
         }
         if user_input is None and (form := await self._v2_region_or_none("center_v2_account")):
             return form
@@ -727,6 +738,172 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders=description_placeholders,
         )
+
+    # ------------------------------------------------------------------
+    # 베스틴 3.0 / 아이파크홈 앱 (unite3.py): 태블릿으로 로그인해요. 처음에는
+    # 월패드의 6자리 번호로 태블릿을 한 번 등록해요.
+    # BESTIN 3.0 / 아이파크홈 app (unite3.py): signs in as the tablet app.
+    # The first time, the tablet is registered once with the wallpad's code.
+    # ------------------------------------------------------------------
+
+    async def async_step_unite3(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """앱과 아이디, 비밀번호 / The app, ID and password."""
+        errors: dict[str, str] = {}
+        placeholders = {"err": "", "report": ""}
+        if user_input is not None:
+            vendor = user_input["app"]
+            login_id = str(user_input[CONF_USERNAME]).strip()
+            password_enc = aes_password(str(user_input[CONF_PASSWORD]).strip())
+            client = Unite3Client(async_create_clientsession(self.hass), vendor, new_device_id())
+            self._unite3 = {"client": client, "login_id": login_id, "password_enc": password_enc}
+            try:
+                await client.account_login(login_id, password_enc)
+                await client.home_login()
+            except Unite3AuthError as ex:
+                LOGGER.error("BESTIN 3.0 login refused: %s", ex)
+                errors["base"] = "login_failed"
+                placeholders["err"] = str(ex)[:200]
+            except Unite3NeedsRegistration:
+                LOGGER.info("BESTIN 3.0: no tablet registered yet, registering")
+                return await self.async_step_unite3_register()
+            except Unite3Error as ex:
+                LOGGER.error("BESTIN 3.0 login failed: %s", ex)
+                errors["base"] = "connect_failed_detail"
+                placeholders["err"] = str(ex)[:200]
+            except Exception as ex:  # noqa: BLE001
+                errors["base"] = "unknown_detail"
+                placeholders.update(await self._error_placeholders("unite3", ex, user_input))
+            else:
+                return await self._unite3_create_entry()
+
+        return self.async_show_form(
+            step_id="unite3",
+            data_schema=vol.Schema({
+                vol.Required("app", default="bestin"): selector({
+                    "select": {
+                        "options": list(PADS),
+                        "translation_key": "unite3_app",
+                        "mode": "list",
+                    }
+                }),
+                vol.Required(CONF_USERNAME): cv.string,
+                vol.Required(CONF_PASSWORD): TextSelector(
+                    TextSelectorConfig(type="password")
+                ),
+            }),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def async_step_unite3_register(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """단지와 동/호를 받아 월패드에 번호를 띄워요 / Pick the complex; the
+        wallpad then shows a code."""
+        errors: dict[str, str] = {}
+        placeholders = {"err": "", "report": ""}
+        client: Unite3Client = self._unite3["client"]
+        if "sites" not in self._unite3:
+            try:
+                self._unite3["sites"] = await client.complexes()
+            except Unite3Error as ex:
+                LOGGER.error("BESTIN 3.0 complex list failed: %s", ex)
+                self._unite3["sites"] = []
+        sites: list[dict] = self._unite3["sites"]
+        if not sites:
+            errors["base"] = "directory_lookup_failed"
+
+        if user_input is not None and sites:
+            site = next((x for x in sites if str(x.get("code")) == str(user_input["site"])), None)
+            dong = str(user_input["dong"]).strip().removesuffix("동").strip()
+            ho = str(user_input["ho"]).strip().removesuffix("호").strip()
+            try:
+                if site is None:
+                    raise Unite3Error("unknown complex")
+                transaction = await client.request_code(site, dong, ho)
+            except Unite3AlreadyRegistered as ex:
+                # The app could reset it (UNI1112), but that removes the other tablet.
+                LOGGER.error("BESTIN 3.0: a tablet is already registered: %s", ex)
+                errors["base"] = "unite3_already_registered"
+            except Unite3Error as ex:
+                LOGGER.error("BESTIN 3.0 code request failed: %s", ex)
+                errors["base"] = "registration_failed"
+                placeholders["err"] = str(ex)[:200]
+            else:
+                self._unite3.update({"site": site, "dong": dong, "ho": ho,
+                                     "transaction": transaction})
+                return await self.async_step_unite3_verify()
+
+        options = sorted(
+            ({"value": str(x["code"]),
+              "label": " ".join(str(v) for v in (x.get("location"), x.get("name")) if v)}
+             for x in sites),
+            key=lambda o: o["label"],
+        )
+        schema: dict[Any, Any] = {}
+        if options:
+            schema[vol.Required("site")] = selector({
+                "select": {"options": options, "mode": "dropdown"}
+            })
+        schema[vol.Required("dong")] = cv.string
+        schema[vol.Required("ho")] = cv.string
+        return self.async_show_form(
+            step_id="unite3_register",
+            data_schema=vol.Schema(schema),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def async_step_unite3_verify(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """월패드의 6자리 번호 / The wallpad's 6-digit code."""
+        errors: dict[str, str] = {}
+        placeholders = {"err": "", "report": ""}
+        reg = self._unite3
+        client: Unite3Client = reg["client"]
+        if user_input is not None:
+            code = str(user_input["code"]).strip()
+            try:
+                await client.verify_code(reg["site"], reg["dong"], reg["ho"], code,
+                                         reg["transaction"])
+                await client.home_login()
+            except Unite3Error as ex:
+                LOGGER.error("BESTIN 3.0 code check failed: %s", ex)
+                errors["base"] = "verify_failed"
+                placeholders["err"] = str(ex)[:200]
+            else:
+                LOGGER.info("BESTIN 3.0 tablet registered")
+                return await self._unite3_create_entry()
+        return self.async_show_form(
+            step_id="unite3_verify",
+            data_schema=vol.Schema({vol.Required("code"): cv.string}),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def _unite3_create_entry(self) -> ConfigFlowResult:
+        reg = self._unite3
+        client: Unite3Client = reg["client"]
+        await self.async_set_unique_id(
+            f"unite3:{client.site}:{client.identifier}:{reg['login_id']}"
+        )
+        self._abort_if_unique_id_configured()
+        site_name = str(client.login.get("siteName") or "")
+        data = {CONF_UNITE3: {
+            "vendor": client.pad.vendor,
+            "login_id": reg["login_id"],
+            "password_enc": reg["password_enc"],
+            "device_id": client.device_id,
+            "unite_div": client.unite_div,
+            "site": client.site,
+            "identifier": client.identifier,
+            "site_name": site_name,
+        }}
+        title = " ".join(p for p in (site_name, client.identifier) if p)
+        return self.async_create_entry(title=title or "BESTIN 3.0", data=data)
 
     # ------------------------------------------------------------------
     # iPark 스마트홈 앱 — new gateway type config flow
@@ -967,14 +1144,19 @@ class OptionsFlowHandler(OptionsFlow):
                     ),
                 ): cv.positive_int,
             }
-            # v1.4.16: 객실별 실내 온도 센서 (선택). suggested_value 를 써야
-            # 사용자가 칸을 비웠을 때 매핑이 실제로 지워집니다.
-            # v1.4.16: optional per-room temperature sensor. suggested_value
-            # (not default) so clearing the field really removes the mapping.
-            self._add_room_sensor_fields(fields)
+            self._add_pulse_order_field(fields)
+            return vol.Schema(fields)
+        if CONF_UNITE3 in self.entry.data:
+            fields = {
+                vol.Required(
+                    CONF_SCAN_INTERVAL,
+                    default=self.entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+                ): cv.positive_int,
+            }
+            self._add_pulse_order_field(fields)
             return vol.Schema(fields)
         if CONF_SESSION not in self.entry.data:
-            return vol.Schema({
+            fields = {
                 vol.Required(
                     "max_send_retry",
                     default=self.entry.options.get("max_send_retry", DEFAULT_MAX_SEND_RETRY)
@@ -983,7 +1165,10 @@ class OptionsFlowHandler(OptionsFlow):
                     "packet_viewer",
                     default=self.entry.options.get("packet_viewer", DEFAULT_PACKET_VIEWER)
                 ): cv.boolean,
-            })
+            }
+            # RS-485 도 듀티 사이클을 해요 / RS-485 duty cycles too.
+            self._add_pulse_order_field(fields)
+            return vol.Schema(fields)
         fields = {
             vol.Required(
                 CONF_SCAN_INTERVAL,
@@ -1003,77 +1188,27 @@ class OptionsFlowHandler(OptionsFlow):
                     "mode": "dropdown",
                 }
             })
-        if self._has_room_sensors():
-            self._add_room_sensor_fields(fields)
+        # 1.0 과 2.0 도 듀티 사이클을 해요 / 1.0 and 2.0 duty cycle too.
+        self._add_pulse_order_field(fields)
         return vol.Schema(fields)
 
     def _is_v2(self) -> bool:
         """스마트홈 2.0 (클라우드) 항목 / A Smart Home 2.0 cloud entry."""
         return CONF_SESSION in self.entry.data and CONF_USERNAME not in self.entry.data
 
-    def _has_room_sensors(self) -> bool:
-        """방 온도 센서를 고를 수 있는 연결 / Routes that take room sensors.
+    def _add_pulse_order_field(self, fields: dict[Any, Any]) -> None:
+        """듀티 사이클 펄스 순서 / Duty-cycle pulse order.
 
-        iPark 앱과 스마트홈 2.0 이에요 (1.0 은 아니에요).
-        The iPark app route and Smart Home 2.0 (not 1.0).
+        방별 온도계와 밸브 열림 시간은 온도조절기 기기 페이지에 있어요.
+        A room's thermometer and valve open time are on the thermostat
+        device page.
         """
-        return CONF_IPARKAPP_SITE in self.entry.data or (
-            CONF_SESSION in self.entry.data and CONF_USERNAME not in self.entry.data
-        )
-
-    def _add_room_sensor_fields(self, fields: dict[Any, Any]) -> None:
-        # v1.4.16: 객실별 실내 온도 센서 (선택). suggested_value 를 써야
-        # 사용자가 칸을 비웠을 때 매핑이 실제로 지워집니다.
-        # v1.4.16: optional per-room temperature sensor. suggested_value
-        # (not default) so clearing the field really removes the mapping.
-        for room in self._iparkapp_rooms():
-            key = room_temp_sensor_key(room)
-            fields[
-                vol.Optional(
-                    key,
-                    description={"suggested_value": self.entry.options.get(key)},
-                )
-            ] = selector(
-                {
-                    "entity": {
-                        "filter": {
-                            "domain": "sensor",
-                            "device_class": "temperature",
-                        }
-                    }
-                }
-            )
-
-    def _iparkapp_thermostats(self) -> dict[int, str]:
-        """방 번호별 온도조절기 이름: Room number to thermostat name.
-
-        통합이 로드되어 있으면 실제 온도조절기만, 아니면 탐색 범위 전체를
-        보여줍니다. Lists the real thermostats when the integration is
-        loaded, otherwise the whole probe range.
-        """
-        hub = self.hass.data.get(DOMAIN, {}).get(self.entry.entry_id)
-        devices = getattr(getattr(hub, "api", None), "devices", None) or {}
-        registry = er.async_get(self.hass)
-        rooms: dict[int, str] = {}
-        for room in ROOM_PROBE_RANGE:
-            # iPark 앱은 temper, 2.0 은 thermostat 이에요.
-            # The iPark app route says temper, 2.0 says thermostat.
-            device = devices.get(f"bestin_temper_{room}") or devices.get(
-                f"bestin_thermostat_{room}"
-            )
-            if device is None:
-                continue
-            entity_id = registry.async_get_entity_id(
-                "climate", DOMAIN, device.unique_id
-            )
-            state = self.hass.states.get(entity_id) if entity_id else None
-            rooms[room] = state.name if state is not None else entity_id or str(room)
-        if not rooms:
-            rooms = {room: str(room) for room in ROOM_PROBE_RANGE}
-        return rooms
-
-    def _iparkapp_rooms(self) -> list[int]:
-        return list(self._iparkapp_thermostats())
+        # 비우면 순서가 지워지도록 suggested_value 를 써요.
+        # suggested_value so clearing the field really removes the order.
+        fields[vol.Optional(
+            CONF_DUTY_PULSE_ORDER,
+            description={"suggested_value": self.entry.options.get(CONF_DUTY_PULSE_ORDER)},
+        )] = selector({"text": {}})
 
     async def async_step_init(
         self,
@@ -1095,19 +1230,19 @@ class OptionsFlowHandler(OptionsFlow):
         errors = {}
 
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            # 기기 페이지에서 저장한 방별 설정은 그대로 둬요.
+            # Keep the per-room settings saved from the device page.
+            kept = {
+                key: value for key, value in self.entry.options.items()
+                if key.startswith(ROOM_SETTING_PREFIXES)
+            }
+            return self.async_create_entry(title="", data={**kept, **user_input})
 
-        rooms = ""
-        if self._has_room_sensors():
-            rooms = "\n".join(
-                f"- {room}: {name}"
-                for room, name in self._iparkapp_thermostats().items()
-            )
         return self.async_show_form(
             step_id="settings",
             data_schema=self.get_data_schema(),
             errors=errors,
-            description_placeholders={"rooms": rooms, "duty_cycle_guide_url": DUTY_CYCLE_GUIDE_URL},
+            description_placeholders={"duty_cycle_guide_url": DUTY_CYCLE_GUIDE_URL},
         )
 
     def _diagnostics_link(self) -> str:

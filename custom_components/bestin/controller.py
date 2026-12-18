@@ -1,4 +1,5 @@
 import asyncio
+import time
 from collections import deque
 from datetime import datetime
 from typing import Any, Callable
@@ -16,8 +17,10 @@ from homeassistant.components.climate.const import (
 from homeassistant.components.fan import SERVICE_SET_PERCENTAGE
 from homeassistant.components.light import ColorMode
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.const import ATTR_STATE, WIND_SPEED
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import (
     LOGGER,
@@ -34,7 +37,41 @@ from .const import (
     SPEED_INT_HIGH,
     DeviceProfile,
     DeviceInfo,
+    DOMAIN,
 )
+from .duty_cycle import (
+    PRESET_MODES_DUTY,
+    DutyCycleController,
+    preset_setpoint,
+)
+from .iparkapp_const import (
+    CONF_BOOST_MINUTES,
+    CONF_DUTY_PULSE_ORDER,
+    ROOM_PROBE_RANGE,
+    night_setback_from_options,
+    room_night_pulses,
+    room_temp_sensor_key,
+    room_valve_open_minutes,
+    slab_upkeep_from_options,
+)
+from .room_sensor import room_sensor_reading, room_temperature, seed_room_history
+
+# 듀티 사이클 상태를 climate 속성으로 보여 주는 키 (center.py 와 같아요).
+# Duty-cycle keys shown as climate attributes (the same as center.py).
+DUTY_CYCLE_KEYS = (
+    "duty_cycle_valve_open_s", "duty_cycle_rest_s", "duty_cycle_pct", "duty_cycle_phase",
+    "duty_cycle_night_setback", "duty_cycle_upkeep", "duty_cycle_wallpad_offset",
+    "duty_cycle_sensor_quiet_min", "duty_cycle_control_temp",
+    "duty_cycle_trim", "duty_cycle_boost_until",
+)
+# 온도조절기 상태는 1초쯤마다 와요. 제어기에는 바뀔 때와 이만큼마다만 넘겨요.
+# Thermostat status arrives about every second; the controller gets it when
+# it changes and otherwise this often.
+DUTY_FEED_S = 30
+# 명령이 끝나기를 기다리는 시간, 그 뒤 새 상태를 기다리는 시간 (초).
+# How long to wait for queued commands to finish, then for a fresh status.
+DUTY_QUEUE_WAIT_S = 15
+DUTY_SETTLE_S = 1.5
 
 ENERGY_BYTE_RANGE = {
     "electric": (slice(8, 12), slice(8, 12)),
@@ -133,16 +170,62 @@ class BestinController:
         self.packet_types: dict[str, dict[str, int]] = {}
         self.recent_packets: deque[dict] = deque(maxlen=50)
 
+        # 방 온도 센서 (기기 페이지에서 골라요) / Room sensors, picked on the
+        # device page.
+        options = entry.options or {}
+        self.room_sensors: dict[int, str] = {
+            room: entity_id
+            for room in ROOM_PROBE_RANGE
+            if (entity_id := options.get(room_temp_sensor_key(room)))
+        }
+        self._room_sensor_unsub: dict[int, Any] = {}
+        self._seeded_rooms: set[int] = set()
+        # 방마다 마지막 온도조절기 읽기 (켜짐, 설정, 현재) 와 제어기에 넘긴 때.
+        # Each room's last thermostat read (on, setpoint, current) and when
+        # the controller last got it.
+        self._room_last: dict[int, tuple[bool, float, float]] = {}
+        self._room_fed: dict[int, tuple[float, tuple[bool, float]]] = {}
+        # 방마다 마지막 원래 읽기와 그때 / Each room's last raw read and when.
+        self._room_raw: dict[int, tuple[dict, float]] = {}
+        # 슬로우 듀티 사이클: 2.0 과 iPark 앱 방식과 같은 제어기예요. 여기서는
+        # 켜기/끄기와 온도를 RS-485 패킷으로 바로 보내요.
+        # The slow duty cycle: the same controller as on 2.0 and the iPark app
+        # route. Here its on/off and setpoint go straight out as RS-485 packets.
+        self.duty_cycle = DutyCycleController(
+            send_command=self._send_duty_pulse,
+            on_state_change=self._duty_cycle_changed,
+            pulse_order=options.get(CONF_DUTY_PULSE_ORDER),
+            room_pulse_min=room_valve_open_minutes(options),
+            night_setback=night_setback_from_options(options),
+            slab_upkeep=slab_upkeep_from_options(options),
+            room_night_pulses=room_night_pulses(options),
+            boost_minutes=options.get(CONF_BOOST_MINUTES),
+            refresh=self._read_room_now,
+        )
+
     async def start(self):
         """Start the controller tasks"""
         self.tasks = [
             self.hass.loop.create_task(self.process_incoming_data()),
             self.hass.loop.create_task(self.process_queue_data())
         ]
+        self._track_room_sensors()
+        self.duty_cycle.start(self.hass)
         await asyncio.sleep(1)
 
     async def stop(self):
         """Stop the controller tasks"""
+        for unsub in self._room_sensor_unsub.values():
+            unsub()
+        self._room_sensor_unsub = {}
+        # 켜는 구간인 방은 사용자 온도로 돌려놓고, 그 패킷이 나갈 때까지
+        # 잠깐 기다린 뒤 멈춰요.
+        # Rooms mid-pulse go back to the user's setpoint; wait briefly for
+        # those packets to go out before stopping.
+        await self.duty_cycle.stop()
+        deadline = time.monotonic() + 5
+        while self.tasks and self.queue.queue and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
         if self.tasks:
             for task in self.tasks:
                 task.cancel()
@@ -352,17 +435,16 @@ class BestinController:
         pos_id = 0
         sub_type = None
 
-        # 표준 HA preset_mode → 정규 setpoint 송신 (듀티 사이클은 iparkapp 한정).
-        # Standard HA preset_mode → push the canonical setpoint to the
-        # wallpad. Slow duty-cycle modulation stays iparkapp-only for now.
+        # 온도조절기는 2.0, iPark 앱 방식과 같은 듀티 사이클을 써요.
+        # Thermostats use the same duty cycle as 2.0 and the iPark app route.
+        if device_type == "thermostat" and await self._thermostat_command(room_id, kwargs):
+            return
         if kwargs and ("preset_mode" in kwargs or "preset" in kwargs):
-            from .duty_cycle import PRESET_PROFILES
             preset = kwargs.get("preset_mode") or kwargs.get("preset")
-            profile = PRESET_PROFILES.get(preset)
-            if profile is None:
+            value = preset_setpoint(preset)
+            if value is None:
                 LOGGER.warning(f"Unknown preset {preset!r} ignored")
                 return
-            value = profile.canonical_setpoint_c
             sub_type = SERVICE_SET_TEMPERATURE
             kwargs = None  # handled
         if kwargs:
@@ -375,6 +457,12 @@ class BestinController:
             pos_id = int(parts[4])
             sub_type = parts[3]
 
+        await self._put_task(device_type, room_id, pos_id, sub_type, value)
+
+    async def _put_task(
+        self, device_type: str, room_id: int, pos_id: int, sub_type: str | None, value: Any
+    ) -> None:
+        """명령 하나를 큐에 넣어요 / Queue one command."""
         queue_task = {
             "send_retry": 1,
             "timestamp": self.timestamp,
@@ -388,6 +476,315 @@ class BestinController:
         }
         LOGGER.debug(f"Create queue task: {queue_task}")
         await self.queue.put(queue_task)
+
+    # ------------------------------------------------------------------
+    # 슬로우 듀티 사이클 / Slow duty cycle
+    # ------------------------------------------------------------------
+
+    def room_settings(self) -> tuple[bool, bool]:
+        """기기 페이지에 둘 방별 설정 / Per-room settings for the device page:
+        (thermometer, valve open time). Every room here has both."""
+        return True, True
+
+    def _thermostat_pending(self, room: int) -> bool:
+        """이 방 온도조절기 명령이 아직 큐에 있나 / Is a thermostat command
+        for this room still queued (sent but not acknowledged, or not sent)?"""
+        return any(
+            q["device_type"] == "thermostat" and q["room_id"] == room
+            for q in self.queue.queue
+        )
+
+    def _clamp_setpoint(self, temp: float) -> float:
+        """0.5 도 단위, 온도조절기 범위 안 / 0.5 degree steps, within the
+        heating controller's range when it has reported one."""
+        temp = round(temp * 2) / 2
+        info = self.heating_info or {}
+        low, high = info.get("min_temp"), info.get("max_temp")
+        if isinstance(low, int) and not isinstance(low, bool):
+            temp = max(temp, float(low))
+        if isinstance(high, int) and not isinstance(high, bool):
+            temp = min(temp, float(high))
+        return temp
+
+    async def _send_room(self, room: int, on: bool, setpoint: float) -> None:
+        """켜짐과 온도를 맞춰요 / Bring a room to on/off at a setpoint.
+
+        RS-485 는 온도와 켜기/끄기가 따로인 패킷이에요. 다른 것만 보내고,
+        켤 때는 온도부터, 끌 때는 끄기부터 보내요.
+        On RS-485 the setpoint and on/off are separate packets. Only what
+        differs goes out: the setpoint first when turning on, off first when
+        turning off.
+        """
+        setpoint = self._clamp_setpoint(setpoint)
+        last = self._room_last.get(room)
+        temp_task = (SERVICE_SET_TEMPERATURE, setpoint)
+        mode_task = ("mode", on)
+        tasks = [temp_task, mode_task] if on else [mode_task, temp_task]
+        # 이 방 명령이 이미 큐에 있으면 마지막 읽기를 믿을 수 없어 다 보내요.
+        # With a command for this room already queued, the last read can't be
+        # trusted, so everything goes out.
+        known = last is not None and not self._thermostat_pending(room)
+        for sub_type, value in tasks:
+            if known:
+                if sub_type == "mode" and last[0] == on:
+                    continue
+                if sub_type != "mode" and last[1] == setpoint:
+                    continue
+            await self._put_task("thermostat", room, 0, sub_type, value)
+
+    async def _send_duty_pulse(self, room: int, ctrl: str) -> None:
+        """제어기가 보내는 "on/23" 같은 명령 / A "on/23"-style command from
+        the controller."""
+        verb, _, temp = ctrl.partition("/")
+        await self._send_room(room, verb == "on", float(temp))
+
+    async def _read_room_now(self, room: int) -> None:
+        """명령 전후에 그 방을 읽어요 / Read a room before and after a command.
+
+        RS-485 는 상태가 늘 들어와요. 이 방 명령이 다 나가기를 기다리고, 새
+        상태가 올 때까지 조금 더 기다린 뒤 그 상태를 제어기에 넘겨요.
+        Status streams in on RS-485: wait for this room's commands to go out,
+        a moment more for a fresh status, then hand that to the controller.
+        """
+        deadline = time.monotonic() + DUTY_QUEUE_WAIT_S
+        while self._thermostat_pending(room) and time.monotonic() < deadline:
+            await asyncio.sleep(0.2)
+        await asyncio.sleep(DUTY_SETTLE_S)
+        self._feed_duty(room, force=True)
+
+    def _feed_duty(self, room: int, force: bool = False) -> None:
+        """마지막 읽기를 제어기에 넘겨요 / Hand the last read to the controller.
+
+        이 방 명령이 아직 큐에 있으면 넘기지 않아요. 온도와 켜기 패킷 사이의
+        중간 상태를 벽 조작으로 볼 수 있어서요.
+        Not while a command for this room is still queued: the state between
+        the setpoint and on/off packets would look like a change at the wall.
+        """
+        last = self._room_last.get(room)
+        if last is None or self._thermostat_pending(room):
+            return
+        report = (last[0], last[1])
+        now = time.monotonic()
+        fed = self._room_fed.get(room)
+        if not force and fed is not None and fed[1] == report and now - fed[0] < DUTY_FEED_S:
+            return
+        self._room_fed[room] = (now, report)
+        self.duty_cycle.upsert_current_temp(room, last[2])
+        self.duty_cycle.wall_report(room, last[0], last[1])
+
+    def _thermostat_state(self, room: int, state: dict) -> dict:
+        """읽은 온도조절기 상태에 프리셋, 방 센서, 듀티 사이클을 더해요 / Add
+        presets, the room sensor and the duty cycle to a thermostat read."""
+        current = state[ATTR_CURRENT_TEMPERATURE]
+        self._room_last[room] = (
+            state[ATTR_HVAC_MODE] == HVACMode.HEAT, state[SERVICE_SET_TEMPERATURE], current
+        )
+        self._feed_duty(room)
+        # 같은 읽기가 1초마다 와요. 그대로면 30초 동안은 지금 상태를 둬요
+        # (추정 온도 같은 값이 매초 상태를 새로 쓰지 않게).
+        # The same read comes every second. Unchanged, the current state
+        # stands for 30 s, so time-based values like the estimate don't
+        # rewrite the state every second.
+        now = time.monotonic()
+        raw = self._room_raw.get(room)
+        existing = self.devices.get(f"{BRAND_PREFIX}_thermostat_{room}")
+        if (
+            raw is not None and raw[0] == state and now - raw[1] < DUTY_FEED_S
+            and existing is not None and isinstance(existing.info.state, dict)
+        ):
+            return existing.info.state
+        self._room_raw[room] = (state, now)
+        state = {**state, "preset_modes": list(PRESET_MODES_DUTY)}
+        if room in self.room_sensors:
+            entity_id = self.room_sensors[room]
+            previous = (
+                existing.info.state.get(ATTR_CURRENT_TEMPERATURE)
+                if existing is not None and isinstance(existing.info.state, dict)
+                else None
+            )
+            state["wallpad_temperature"] = current
+            state["temperature_sensor"] = entity_id
+            state[ATTR_CURRENT_TEMPERATURE] = room_temperature(
+                self.hass, self.duty_cycle.room_temp(room), current, previous
+            )
+        state.update(self._duty_fields(room))
+        return state
+
+    def _duty_fields(self, room: int) -> dict:
+        """방 상태에 넣을 프리셋과 듀티 사이클 값 / Preset and duty-cycle
+        fields for a room's state (as on 2.0)."""
+        st = self.duty_cycle.get_room(room)
+        fields: dict[str, Any] = {ATTR_PRESET_MODE: st.preset if st else PRESET_NONE}
+        if st is None:
+            return fields
+        telemetry = self.duty_cycle.telemetry(room)
+        if telemetry:
+            fields.update(telemetry)
+        if self.duty_cycle.has_preset(room):
+            # 켜는 구간에는 올린 온도가 보이니 사용자 온도를 보여 줘요.
+            # Mid-pulse the raised setpoint shows; show the user's instead.
+            fields[SERVICE_SET_TEMPERATURE] = st.user_setpoint
+        return fields
+
+    def _set_thermostat_fields(self, room: int, **fields: Any) -> None:
+        """읽기를 기다리지 않고 방 상태를 고쳐요 / Update a room's state now."""
+        device = self.devices.get(f"{BRAND_PREFIX}_thermostat_{room}")
+        if device is None or not isinstance(device.info.state, dict):
+            return
+        state = {k: v for k, v in device.info.state.items() if k not in DUTY_CYCLE_KEYS}
+        state.update(self._duty_fields(room))
+        state.update(fields)
+        self.set_device(f"thermostat_{room}", state)
+
+    def _duty_cycle_changed(self, room: int, _state: Any) -> None:
+        self._set_thermostat_fields(room)
+
+    def restore_duty_cycle_state(
+        self, room: int, preset: str, setpoint: float | None = None,
+        heating: bool = False, pulse_at: datetime | None = None,
+    ) -> bool:
+        """HA 재시작 후 프리셋 복원 / Restore a room's preset after a restart."""
+        return self.duty_cycle.restore_room(room, preset, setpoint, heating, pulse_at)
+
+    async def _thermostat_command(self, room: int, kwargs: dict | None) -> bool:
+        """프리셋과 듀티 사이클 방의 명령 / Presets, and commands for a
+        duty-cycled room. True when handled here; False to send as usual.
+
+        여기 climate 는 온도(set_temperature)와 켜기/끄기(mode)를 따로 보내요.
+        The climate entity here sends the setpoint (set_temperature) and
+        on/off (mode) separately.
+        """
+        kwargs = kwargs or {}
+        preset = kwargs.get("preset_mode") or kwargs.get("preset")
+        if preset is not None:
+            profile = self.duty_cycle.set_preset(room, preset)
+            if not profile.active:
+                # 'none' 은 그 온도로 켜기만 해요. / 'none' just turns on at its temperature.
+                await self._send_room(room, True, profile.canonical_setpoint_c)
+            return True
+        st = self.duty_cycle.get_room(room)
+        last = self._room_last.get(room)
+        if "mode" in kwargs:
+            target = (
+                st.user_setpoint if st is not None and st.user_setpoint is not None
+                else last[1] if last is not None else None
+            )
+            if target is None:
+                return False
+            if not kwargs["mode"]:
+                # 끄면 프리셋은 쉬어요. 켜면 다시 돌아요.
+                # Turning a room off pauses its preset; turning it on resumes it.
+                self.duty_cycle.turn_off(room, target)
+                await self._send_room(room, False, target)
+                return True
+            active = self.duty_cycle.is_active_for(room)
+            self.duty_cycle.set_setpoint(room, target)
+            if active or self.duty_cycle.resume(room, target):
+                self._set_thermostat_fields(room, **{ATTR_HVAC_MODE: HVACMode.HEAT})
+                return True
+            return False
+        if SERVICE_SET_TEMPERATURE in kwargs:
+            try:
+                target = float(kwargs[SERVICE_SET_TEMPERATURE])
+            except (TypeError, ValueError):
+                return False
+            if self.duty_cycle.is_active_for(room):
+                # 다음 주기 판단에 쓰여요. / The controller applies it on its next tick.
+                self.duty_cycle.set_setpoint(room, target)
+                self._set_thermostat_fields(room, **{SERVICE_SET_TEMPERATURE: target})
+                return True
+            if self.duty_cycle.has_preset(room):
+                # 쉬는 프리셋: 목표만 기억하고 월패드에도 보내요.
+                # A paused preset remembers the target and sends it on.
+                self.duty_cycle.set_setpoint(room, target)
+                await self._send_room(room, False, target)
+                return True
+        return False
+
+    # ----- room sensors (as in center.py) -----------------------------------
+
+    def _track_room_sensors(self) -> None:
+        """고른 방 온도 센서를 따라가요 / Follow the mapped room sensors."""
+        for room in list(self.room_sensors):
+            self._follow_room_sensor(room)
+        if self.room_sensors:
+            LOGGER.info(
+                "Using room sensors for %s",
+                ", ".join(f"room {r}: {e}" for r, e in sorted(self.room_sensors.items())),
+            )
+
+    def _follow_room_sensor(self, room: int) -> None:
+        """한 방의 센서를 (다시) 구독 / (Re)subscribe one room's sensor."""
+        if (unsub := self._room_sensor_unsub.pop(room, None)) is not None:
+            unsub()
+        entity_id = self.room_sensors.get(room)
+        if entity_id is None:
+            return
+        self._room_sensor_unsub[room] = async_track_state_change_event(
+            self.hass, [entity_id], self._room_sensor_changed
+        )
+
+    def _seed_room(self, room: int) -> None:
+        """방 하나의 월패드 차이를 기록에서 배우기 시작 / Start learning one
+        room's wallpad difference from the recorder (once per sensor)."""
+        self._seeded_rooms.add(room)
+        device = self.devices.get(f"{BRAND_PREFIX}_thermostat_{room}")
+        climate = (
+            er.async_get(self.hass).async_get_entity_id("climate", DOMAIN, device.unique_id)
+            if device is not None
+            else None
+        )
+        self.hass.async_create_task(
+            seed_room_history(
+                self.hass, self.duty_cycle, room, self.room_sensors[room], climate
+            )
+        )
+
+    def set_room_sensor(self, room: int, entity_id: str | None) -> None:
+        """기기 페이지에서 방 온도계를 바꿈 / The device page picked a room's
+        thermometer (None = the wallpad). Applies at once, no reload."""
+        if self.room_sensors.get(room) == entity_id:
+            return
+        device = self.devices.get(f"{BRAND_PREFIX}_thermostat_{room}")
+        self.duty_cycle.clear_sensor(room)
+        self._seeded_rooms.discard(room)
+        if entity_id:
+            self.room_sensors[room] = entity_id
+            self._follow_room_sensor(room)
+            self._apply_room_sensor(room, self.hass.states.get(entity_id))
+            return
+        self.room_sensors.pop(room, None)
+        self._follow_room_sensor(room)
+        if device is None or not isinstance(device.info.state, dict):
+            return
+        state = dict(device.info.state)
+        state.pop("temperature_sensor", None)
+        wallpad = state.pop("wallpad_temperature", None)
+        if wallpad is not None:
+            state[ATTR_CURRENT_TEMPERATURE] = wallpad
+        self.set_device(f"thermostat_{room}", state)
+
+    @callback
+    def _room_sensor_changed(self, event: Event) -> None:
+        entity_id = event.data["entity_id"]
+        for room, mapped in self.room_sensors.items():
+            if mapped == entity_id:
+                self._apply_room_sensor(room, event.data.get("new_state"))
+
+    def _apply_room_sensor(self, room: int, sensor_state) -> None:
+        self.duty_cycle.set_sensor_temp(room, *room_sensor_reading(sensor_state))
+        last = self._room_last.get(room)
+        device = self.devices.get(f"{BRAND_PREFIX}_thermostat_{room}")
+        if last is None or device is None or not isinstance(device.info.state, dict):
+            return  # 첫 읽기 전이에요. / Before the first read.
+        state = dict(device.info.state)
+        state["wallpad_temperature"] = last[2]
+        state["temperature_sensor"] = self.room_sensors.get(room)
+        state[ATTR_CURRENT_TEMPERATURE] = room_temperature(
+            self.hass, self.duty_cycle.room_temp(room), last[2],
+            state.get(ATTR_CURRENT_TEMPERATURE),
+        )
+        self.set_device(f"thermostat_{room}", state)
     
     def initial_device(self, device_id: str, sub_id: str | None, state: Any) -> dict:
         """Initialize a device"""
@@ -614,15 +1011,11 @@ class BestinController:
         else:
             hvac_action = HVACAction.IDLE
 
-        from .duty_cycle import PRESET_MODES_DEFAULT
         thermostat_state = {
             ATTR_HVAC_MODE: hvac_mode,
             ATTR_HVAC_ACTION: hvac_action,
             SERVICE_SET_TEMPERATURE: target_temperature,
             ATTR_CURRENT_TEMPERATURE: current_temperature,
-            # 표준 HA preset_mode 지원 (듀티 사이클 없이 setpoint 만 변경).
-            # Standard HA preset_mode (setpoint-only; no duty-cycle modulation on this gateway).
-            "preset_modes": list(PRESET_MODES_DEFAULT),
         }
         return room_id, thermostat_state
     
@@ -875,7 +1268,10 @@ class BestinController:
                 if packet[2] == 0x10:
                     room_id, device_state = self.parse_thermostat(packet)
                     device_id = f"thermostat_{room_id}"
-                    self.set_device(device_id, device_state)
+                    # 프리셋, 방 센서, 듀티 사이클 / Presets, room sensor, duty cycle.
+                    self.set_device(device_id, self._thermostat_state(room_id, device_state))
+                    if room_id in self.room_sensors and room_id not in self._seeded_rooms:
+                        self._seed_room(room_id)
                 elif command == 0x81:
                     info = self.parse_heating_info(packet)
                     if info is not None:
@@ -979,6 +1375,7 @@ class BestinController:
             "heating_info": self.heating_info,
             "packets_total": self.packets_total,
             "packet_types": dict(self.packet_types),
+            "skipped_headers": dict(getattr(self.connection, "skipped_headers", None) or {}),
             "recent_packets": list(self.recent_packets),
             "special_function": self.special_function,
         }

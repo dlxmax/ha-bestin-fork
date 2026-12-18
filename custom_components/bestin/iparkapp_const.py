@@ -14,6 +14,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .duty_cycle import (
+    SETBACK_DEFAULT_END,
+    SETBACK_DEFAULT_PULSES,
+    SETBACK_DEFAULT_START,
+    NightSetback,
+    SlabUpkeep,
+)
+
 
 # 단지(아파트) 디렉터리 — Complex (apartment) directory
 DIRECTORY_URL = "http://www.i-parklife.com/service/getSiteIPARKList.php?is_utf=1"
@@ -110,16 +118,112 @@ ENERGY_POLL_MINUTE = 10
 # 객실 탐색 범위 — Probe range when discovering room-scoped devices.
 ROOM_PROBE_RANGE = range(1, 7)
 
-# v1.4.16: 객실별 실내 온도 센서 옵션 키 접두어. 옵션 키는
-# ``room_temp_sensor_<방 번호>`` 이고 값은 HA 센서 entity_id 입니다.
-# v1.4.16: options key prefix for the per-room temperature sensor. Keys are
-# ``room_temp_sensor_<room number>``; values are HA sensor entity_ids.
+# 객실별 온도계 옵션 키 접두어. 키는 ``room_temp_sensor_<방 번호>`` 이고 값은 HA
+# 센서 entity_id 예요. 온도조절기 기기 페이지의 선택 엔티티가 저장해요.
+# Options key prefix for a room's thermometer. Keys are
+# ``room_temp_sensor_<room number>``; values are HA sensor entity_ids. The
+# select entity on the thermostat device page saves it.
 CONF_ROOM_TEMP_SENSOR_PREFIX = "room_temp_sensor_"
 
 
 def room_temp_sensor_key(room: int) -> str:
     """객실 센서 옵션 키: Options key for a room's temperature sensor."""
     return f"{CONF_ROOM_TEMP_SENSOR_PREFIX}{room}"
+
+
+# 듀티 사이클 펄스 순서 옵션 키. "5,3,4,2,1" 처럼 방 번호를 적으면 그 방들은
+# 겹치지 않고 그 순서대로 이어서 펄스해요. 비우면 방마다 따로 돌아요.
+# Options key for the duty-cycle pulse order: room numbers such as
+# "5,3,4,2,1" pulse back to back in that order, never together. Empty means
+# every room runs on its own timer.
+CONF_DUTY_PULSE_ORDER = "duty_pulse_order"
+
+# 방별 밸브 열림 시간 (분) 옵션 키 접두어. 온도조절기 기기 페이지의 숫자
+# 엔티티가 저장해요. 없으면 기본값이에요.
+# Options key prefix for a room's valve open time in minutes. The number
+# entity on the thermostat device page saves it; absent means the default.
+CONF_VALVE_OPEN_PREFIX = "valve_open_minutes_"
+
+# 기기 페이지 엔티티가 저장하는 키. 옵션 화면에서 저장해도 지워지지 않고,
+# 바뀌어도 다시 불러오지 않아요.
+# Keys the device page entities save. Saving the options form keeps them,
+# and changing them does not reload the integration.
+# 야간 setback 옵션 키 (기기 페이지에서 저장). 켬, 시작, 끝, 시간당 최대 펄스.
+# Night setback options keys, saved from the device page: on, start, end,
+# and the most pulses an hour.
+CONF_NIGHT_SETBACK = "night_setback"
+CONF_NIGHT_SETBACK_START = "night_setback_start"
+CONF_NIGHT_SETBACK_END = "night_setback_end"
+CONF_NIGHT_SETBACK_PULSES = "night_setback_pulses"
+# 바닥 유지 펄스 옵션 키 (기기 페이지에서 저장). 간격(분, 0 = 끔)과 멈추는
+# 목표 초과 온도. Slab upkeep options keys, saved from the device page: the
+# interval in minutes (0 = off) and how far above target it stops.
+CONF_SLAB_UPKEEP_MINUTES = "slab_upkeep_minutes"
+CONF_SLAB_UPKEEP_CEILING = "slab_upkeep_ceiling"
+# 방별 야간 펄스 옵션 키 접두어 ("house", "off" 또는 횟수) 와 부스트 길이 (분).
+# Options key prefix for a room's night pulses ("house", "off" or a count),
+# and the boost length in minutes.
+CONF_NIGHT_ROOM_PREFIX = "night_setback_room_"
+CONF_BOOST_MINUTES = "boost_minutes"
+
+ROOM_SETTING_PREFIXES = (
+    CONF_ROOM_TEMP_SENSOR_PREFIX, CONF_VALVE_OPEN_PREFIX, CONF_NIGHT_SETBACK,
+    "slab_upkeep", CONF_BOOST_MINUTES,
+)
+
+
+def night_room_key(room: int) -> str:
+    """방별 야간 펄스 옵션 키 / Options key for a room's night pulses."""
+    return f"{CONF_NIGHT_ROOM_PREFIX}{room}"
+
+
+def room_night_pulses(options: dict[str, Any]) -> dict[int, Any]:
+    """옵션에서 방별 야간 펄스 / Per-room night pulses from the options."""
+    n = len(CONF_NIGHT_ROOM_PREFIX)
+    return {
+        int(key[n:]): value
+        for key, value in options.items()
+        if key.startswith(CONF_NIGHT_ROOM_PREFIX) and key[n:].isdigit()
+    }
+
+
+def valve_open_key(room: int) -> str:
+    """방별 밸브 열림 시간 옵션 키 / Options key for a room's valve open time."""
+    return f"{CONF_VALVE_OPEN_PREFIX}{room}"
+
+
+def night_setback_from_options(options: dict[str, Any]) -> NightSetback:
+    """옵션에서 야간 setback / The night setback from the options."""
+    return NightSetback(
+        enabled=bool(options.get(CONF_NIGHT_SETBACK, False)),
+        start=NightSetback.parse_time(
+            options.get(CONF_NIGHT_SETBACK_START), SETBACK_DEFAULT_START
+        ),
+        end=NightSetback.parse_time(
+            options.get(CONF_NIGHT_SETBACK_END), SETBACK_DEFAULT_END
+        ),
+        pulses_per_hour=NightSetback.clamp_pulses(
+            options.get(CONF_NIGHT_SETBACK_PULSES, SETBACK_DEFAULT_PULSES)
+        ),
+    )
+
+
+def slab_upkeep_from_options(options: dict[str, Any]) -> SlabUpkeep:
+    """옵션에서 바닥 유지 펄스 / Slab upkeep from the options."""
+    return SlabUpkeep(
+        minutes=SlabUpkeep.clamp_minutes(options.get(CONF_SLAB_UPKEEP_MINUTES, 0)),
+        ceiling_c=SlabUpkeep.clamp_ceiling(options.get(CONF_SLAB_UPKEEP_CEILING)),
+    )
+
+
+def room_valve_open_minutes(options: dict[str, Any]) -> dict[int, Any]:
+    """옵션에서 방별 밸브 열림 시간 / Per-room valve open times from the options."""
+    return {
+        int(key[len(CONF_VALVE_OPEN_PREFIX):]): value
+        for key, value in options.items()
+        if key.startswith(CONF_VALVE_OPEN_PREFIX)
+        and key[len(CONF_VALVE_OPEN_PREFIX):].isdigit()
+    }
 
 # 친근한 표시명은 const.py 의 FRIENDLY_TYPE_NAMES 로 통합되었습니다 (v1.4.2).
 # 모든 게이트웨이가 동일한 표시명을 공유하며, 표시는 device_info 레벨에서만

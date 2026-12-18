@@ -1,13 +1,17 @@
 blueprint:
   name: BESTIN — 휴가 일정 / Vacation window
   description: >
-    여행 떠나는 시각에 Vacation 모드로, 복귀 N 시간 전부터 Boost 로, 복귀 시각에
-    Comfort 로 자동 전환합니다. 두 input_datetime helper (출발 시각·복귀 시각) 와
-    이 blueprint 만 있으면 됩니다.
+    출발 시각에 13°C 로, 복귀 N 시간 전부터 23°C 로, 복귀 시각에 22°C 로
+    바꿔요. 듀티 사이클 온도조절기는 출발 때 외출 프리셋, 그 뒤엔 듀티 사이클
+    프리셋에 그 온도를 정하고, 다른 온도조절기는 예전처럼 Vacation / Boost /
+    Comfort 프리셋을 받아요. 두 input_datetime helper (출발 시각·복귀 시각) 와
+    이 blueprint 만 있으면 돼요.
 
-    On the departure datetime switches to Vacation, then Boost N hours
-    before return, then Comfort at return. Needs only two input_datetime
-    helpers (depart / return) plus this blueprint.
+    Sets 13°C at departure, 23°C from N hours before return and 22°C at
+    return. Duty-cycle thermostats get the Away preset at departure and the
+    Duty cycle preset after, at those temperatures; other thermostats get
+    the Vacation / Boost / Comfort presets as before. Needs only two
+    input_datetime helpers (depart / return) plus this blueprint.
 
     **사용 방법 / How to use:**
     1. 설정 → 도우미 → input_datetime 두 개 만들기 (예: `vacation_depart`,
@@ -28,8 +32,8 @@ blueprint:
     target_climates:
       name: 대상 온도조절기 / Target thermostats
       description: >
-        휴가 모드를 적용할 BESTIN climate 엔티티 (모든 객실 권장).
-        BESTIN climate entities to put in Vacation mode (recommend all rooms).
+        휴가 일정을 적용할 BESTIN climate 엔티티 (모든 객실 권장).
+        BESTIN climate entities for the vacation window (recommend all rooms).
       selector:
         target:
           entity:
@@ -39,8 +43,8 @@ blueprint:
     depart_helper:
       name: 출발 시각 helper / Depart datetime helper
       description: >
-        date+time input_datetime. 이 시각에 Vacation 으로 전환됩니다.
-        date+time input_datetime. Switches to Vacation at this moment.
+        date+time input_datetime. 이 시각에 13°C 로 바꿔요.
+        date+time input_datetime. Switches to 13°C at this moment.
       selector:
         entity:
           domain: input_datetime
@@ -48,8 +52,8 @@ blueprint:
     return_helper:
       name: 복귀 시각 helper / Return datetime helper
       description: >
-        date+time input_datetime. 이 시각에 Comfort 로 복귀합니다.
-        date+time input_datetime. Returns to Comfort at this moment.
+        date+time input_datetime. 이 시각에 22°C 로 돌아가요.
+        date+time input_datetime. Returns to 22°C at this moment.
       selector:
         entity:
           domain: input_datetime
@@ -57,8 +61,8 @@ blueprint:
     pre_warm_hours:
       name: 사전 가열 시간 (시간) / Pre-warm hours
       description: >
-        복귀 시각보다 N 시간 전부터 Boost 로 미리 가열. 0 으로 두면 사전 가열 없음.
-        How many hours before return to start Boost recovery. 0 = no pre-warm.
+        복귀 시각보다 N 시간 전부터 23°C 로 미리 데워요. 0 이면 사전 가열 없음.
+        How many hours before return to start warming to 23°C. 0 = no pre-warm.
       default: 2
       selector:
         number:
@@ -71,6 +75,29 @@ mode: single
 max_exceeded: silent
 
 variables:
+  target_var: !input target_climates
+  # 대상(엔티티·기기·영역)을 climate 엔티티 목록으로 / The target as a list
+  # of climate entities (it may name entities, devices or areas).
+  climates: >
+    {% set t = target_var %}
+    {% set ids = [t.entity_id] if t.entity_id is string else (t.entity_id | default([]) | list) %}
+    {% set devs = [t.device_id] if t.device_id is string else (t.device_id | default([]) | list) %}
+    {% set areas = [t.area_id] if t.area_id is string else (t.area_id | default([]) | list) %}
+    {% set ns = namespace(out=ids) %}
+    {% for d in devs %}{% set ns.out = ns.out + (device_entities(d) | list) %}{% endfor %}
+    {% for a in areas %}{% set ns.out = ns.out + (area_entities(a) | list) %}{% endfor %}
+    {{ ns.out | select('match', 'climate\\.') | unique | list }}
+  # 예전 프리셋 → 듀티 사이클 방의 프리셋과 온도. 듀티 사이클이 없는
+  # 온도조절기는 예전 프리셋을 그대로 받아요.
+  # Old preset -> the preset and temperature on a duty-cycled room.
+  # Thermostats without a duty cycle get the old preset as before.
+  duty_map:
+    comfort: [duty_cycle, 22]
+    eco: [duty_cycle, 20]
+    sleep: [duty_cycle, 17]
+    boost: [duty_cycle, 23]
+    away: [away, 16]
+    vacation: [away, 13]
   depart_id: !input depart_helper
   return_id: !input return_helper
   pre_warm: !input pre_warm_hours
@@ -101,23 +128,89 @@ action:
           - condition: template
             value_template: "{{ now_dt == depart_dt }}"
         sequence:
-          - service: climate.set_preset_mode
-            target: !input target_climates
-            data:
-              preset_mode: vacation
+          - variables:
+              wanted: vacation
+          - repeat:
+              for_each: "{{ climates }}"
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: >
+                        {{ 'duty_cycle' in (state_attr(repeat.item, 'preset_modes') or []) }}
+                  then:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        preset_mode: "{{ duty_map[wanted][0] }}"
+                    - action: climate.set_temperature
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        temperature: "{{ duty_map[wanted][1] }}"
+                  else:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        preset_mode: "{{ wanted }}"
       - conditions:
           - condition: template
             value_template: "{{ pre_warm | float > 0 and now_dt == boost_dt }}"
         sequence:
-          - service: climate.set_preset_mode
-            target: !input target_climates
-            data:
-              preset_mode: boost
+          - variables:
+              wanted: boost
+          - repeat:
+              for_each: "{{ climates }}"
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: >
+                        {{ 'duty_cycle' in (state_attr(repeat.item, 'preset_modes') or []) }}
+                  then:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        preset_mode: "{{ duty_map[wanted][0] }}"
+                    - action: climate.set_temperature
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        temperature: "{{ duty_map[wanted][1] }}"
+                  else:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        preset_mode: "{{ wanted }}"
       - conditions:
           - condition: template
             value_template: "{{ now_dt == return_dt }}"
         sequence:
-          - service: climate.set_preset_mode
-            target: !input target_climates
-            data:
-              preset_mode: comfort
+          - variables:
+              wanted: comfort
+          - repeat:
+              for_each: "{{ climates }}"
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: >
+                        {{ 'duty_cycle' in (state_attr(repeat.item, 'preset_modes') or []) }}
+                  then:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        preset_mode: "{{ duty_map[wanted][0] }}"
+                    - action: climate.set_temperature
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        temperature: "{{ duty_map[wanted][1] }}"
+                  else:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        preset_mode: "{{ wanted }}"

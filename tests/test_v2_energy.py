@@ -12,6 +12,7 @@ Run with: uv run --with aiohttp python tests/test_v2_energy.py
 """
 
 import asyncio
+import datetime
 import enum
 import importlib.util
 import logging
@@ -26,14 +27,18 @@ REPO = os.path.join(ROOT, "custom_components", "bestin")
 class _Platform(enum.Enum):
     BINARY_SENSOR = "binary_sensor"
     CLIMATE = "climate"
+    COVER = "cover"
     FAN = "fan"
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    TIME = "time"
     BUTTON = "button"
     EVENT = "event"
     LOCK = "lock"
     ALARM_CONTROL_PANEL = "alarm_control_panel"
+    NUMBER = "number"
+    SELECT = "select"
 
 
 class _Placeholder(str):
@@ -190,14 +195,21 @@ class _Resp:
         return self.payload
 
 
+DAILY = [
+    {"ENERGY_YEAR": "2026", "ENERGY_MONTH": "12", "ENERGY_DAY": "13", "ENERGY_USE01": 6.6},
+    {"ENERGY_YEAR": "2026", "ENERGY_MONTH": "12", "ENERGY_DAY": "12", "ENERGY_USE01": 9.3},
+]
+
+
 class _Session:
     def __init__(self):
         self.reply = (200, [ROW])
+        self.daily = (200, DAILY)
         self.urls = []
 
     def get(self, url, headers=None):
         self.urls.append(url)
-        return _Resp(*self.reply)
+        return _Resp(*(self.daily if "/daily/" in url else self.reply))
 
 
 class _Now:
@@ -205,6 +217,7 @@ class _Now:
 
 
 center.datetime = types.SimpleNamespace(now=lambda: _Now)
+center.date = types.SimpleNamespace(today=lambda: datetime.date(2026, 12, 13))
 
 scheduled = []
 center.async_call_later = lambda hass, delay, action: scheduled.append((delay, action)) or (lambda: None)
@@ -217,7 +230,10 @@ def energy_api(site_energy=5):
         data={const.CONF_SESSION: {center.CONF_URL: "https://x", "access-token": "T"}},
         options={},
     )
-    hass = types.SimpleNamespace(async_create_task=lambda coro: asyncio.ensure_future(coro))
+    hass = types.SimpleNamespace(
+        async_create_task=lambda coro: asyncio.ensure_future(coro),
+        config=types.SimpleNamespace(components=set()),
+    )
     api = center.BestinCenterAPI(
         hass, entry, {}, "hub", const.SMART_HOME_2,
         lambda signal, device: signals.append(signal),
@@ -235,13 +251,17 @@ def readings(api):
 
 api = energy_api()
 asyncio.run(api.fetch_v2_energy())
-check("reads the app's energy path", api.session.urls, ["https://x" + const.V2_ENERGY_PATH])
-check("ten sensors, this home and complex average per kind", readings(api), {
+check("reads the app's energy path, then the daily rows", api.session.urls, [
+    "https://x" + const.V2_ENERGY_PATH,
+    "https://x/v2/api/meter/daily/energies?skip=0&limit=62",
+])
+check("ten sensors, this home and complex average per kind, and today", readings(api), {
     "bestin_energy_1_mine_elec": 86.2, "bestin_energy_1_avg_elec": 115.0,
     "bestin_energy_1_mine_water": 2.6, "bestin_energy_1_avg_water": 3.942,
     "bestin_energy_1_mine_gas": 0.7, "bestin_energy_1_avg_gas": 0.737,
     "bestin_energy_1_mine_hwater": 1.4, "bestin_energy_1_avg_hwater": 4.236,
     "bestin_energy_1_mine_heat": 0.14, "bestin_energy_1_avg_heat": 0.161,
+    "bestin_energy_1_today_elec": 6.6,
 })
 check("all are sensors", {d.domain for d in api.devices.values()}, {"sensor"})
 check("sensor platform notified", set(api.signals), {const.NEW_SENSOR})
@@ -249,10 +269,22 @@ check("electricity is neighbor avg, the rest complex avg",
       sorted(d.info.name for d in api.devices.values()), sorted([
           "Electricity", "Electricity (neighbor avg)", "Cold water", "Cold water (complex avg)",
           "Gas", "Gas (complex avg)", "Hot water", "Hot water (complex avg)",
-          "Heating", "Heating (complex avg)"]))
+          "Heating", "Heating (complex avg)", "Electricity today"]))
 check("sub-types as on the iPark app route",
       api.devices["bestin_energy_1_mine_elec"].info.device_type, "energy:mineelec")
 check("no retry after a good read", scheduled, [])
+api.session.urls.clear()
+asyncio.run(api.fetch_v2_energy())
+check("later reads take the last 3 days", api.session.urls[-1],
+      "https://x/v2/api/meter/daily/energies?skip=0&limit=3")
+api.session.daily = (200, DAILY[1:])
+asyncio.run(api.fetch_v2_energy())
+check("no row for today yet: today is 0", readings(api)["bestin_energy_1_today_elec"], 0.0)
+api.session.daily = (500, None)
+asyncio.run(api.fetch_v2_energy())
+check("a failed daily read leaves today alone",
+      readings(api)["bestin_energy_1_today_elec"], 0.0)
+check("  ...and schedules no retry", scheduled, [])
 
 api = energy_api(site_energy=3)
 asyncio.run(api.fetch_v2_energy())
@@ -263,8 +295,8 @@ api = energy_api()
 api.session.reply = (200, [dict(ROW, ENERGY_MONTH="11")])
 asyncio.run(api.fetch_v2_energy())
 check("last month's row is not shown as this month: zeros",
-      set(readings(api).values()), {0.0})
-check("  ...for every kind", len(readings(api)), 10)
+      {v for k, v in readings(api).items() if "today" not in k}, {0.0})
+check("  ...for every kind", len(readings(api)), 11)
 check("a missing month is not a failure", scheduled, [])
 
 class _Levels(logging.Handler):

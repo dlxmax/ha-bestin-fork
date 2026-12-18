@@ -25,14 +25,18 @@ REPO = os.path.join(ROOT, "custom_components", "bestin")
 class _Platform(enum.Enum):
     BINARY_SENSOR = "binary_sensor"
     CLIMATE = "climate"
+    COVER = "cover"
     FAN = "fan"
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    TIME = "time"
     BUTTON = "button"
     EVENT = "event"
     LOCK = "lock"
     ALARM_CONTROL_PANEL = "alarm_control_panel"
+    NUMBER = "number"
+    SELECT = "select"
 
 
 class _Placeholder(str):
@@ -451,9 +455,9 @@ check("new entity fires the whole first list, oldest first",
       [t[0] for t in ent.triggered], ["exited", "entered"])
 check("one logbook bus event per record", [(e, d["event_type"]) for e, d in bus],
       [("bestin_car", "exited"), ("bestin_car", "entered")])
-check("bus event names the entity and device and keeps the server time",
-      (bus[-1][1]["entity_id"], bus[-1][1]["device_id"], bus[-1][1]["time"]),
-      ("event.bestin_car", "dev_car", "2026-12-12T10:02:00+09:00"))
+check("bus event names the device, not the entity, and keeps the server time",
+      ("entity_id" in bus[-1][1], bus[-1][1]["device_id"], bus[-1][1]["time"]),
+      (False, "dev_car", "2026-12-12T10:02:00+09:00"))
 check("queue drained", len(api.car_queue), 0)
 ent.triggered.clear()
 bus.clear()
@@ -483,9 +487,9 @@ check("logbook message without extras", logbook.car_message({"event_type": "exit
 _described = {}
 logbook.async_describe_events(None, lambda domain, event, fn: _described.update({(domain, event): fn}))
 _row = _described[("bestin", "bestin_car")](types.SimpleNamespace(data={
-    "entity_id": "event.bestin_car", "event_type": "parked", "time": "bad"}))
-check("logbook row links the entity", sorted(_row.values()),
-      sorted(["BESTIN Car", "Car parked (bad)", "mdi:car-brake-parking", "event.bestin_car"]))
+    "device_id": "dev_car", "event_type": "parked", "time": "bad"}))
+check("logbook row is not tied to the entity", sorted(_row.values()),
+      sorted(["BESTIN Parking", "Car parked (bad)", "mdi:car-brake-parking"]))
 
 # --- every platform signal has a name in the hub ----------------------------------------
 _hub_src = open(f"{REPO}/hub.py").read()

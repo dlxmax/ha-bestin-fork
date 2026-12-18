@@ -14,12 +14,16 @@ PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.CLIMATE,
+    Platform.COVER,
     Platform.EVENT,
     Platform.FAN,
     Platform.LIGHT,
     Platform.LOCK,
+    Platform.NUMBER,
+    Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,
+    Platform.TIME,
 ]
 
 LOGGER = logging.getLogger(__package__)
@@ -127,6 +131,13 @@ CAR_REGULAR_LIMIT = 20
 # the app does.
 V2_ENERGY_PATH = "/v2/api/meter/monthly/energies?skip=0&limit=1"
 V2_ENERGY_KINDS: tuple[str, ...] = ("elec", "water", "gas", "hwater", "heat")
+# 하루 단위 행이에요 (새것부터, 달을 넘어가요). 시작할 때 서버에 남은 날을
+# 채우고 그 뒤로는 최근 며칠만 읽어요.
+# Daily rows, newest first, across months. The first read after a start
+# fills in what the server has; later reads take the last few days.
+V2_ENERGY_DAILY_PATH = "/v2/api/meter/daily/energies?skip=0&limit={limit}"
+V2_ENERGY_DAILY_BACKFILL = 62
+V2_ENERGY_DAILY_RECENT = 3
 # 같은 평형 평균은 서버가 정수로만 줘요 (단지 평균은 소수 셋째 자리까지).
 # 값이 작은 수도·가스·온수·난방은 단지 평균을 쓰고 전기만 같은 평형 평균이에요.
 # The server sends the same-size average as whole numbers only (the complex
@@ -165,6 +176,7 @@ BRAND_PREFIX = "bestin"
 
 NEW_BINARY_SENSOR = "binary_sensors"
 NEW_CLIMATE = "climates"
+NEW_COVER = "covers"
 NEW_FAN = "fans"
 NEW_LIGHT = "lights"
 NEW_SENSOR = "sensors"
@@ -193,6 +205,7 @@ HUB_DEVICE_TYPES: list[str] = [*MAIN_DEVICES]
 PLATFORM_SIGNAL_MAP = {
     Platform.BINARY_SENSOR.value: NEW_BINARY_SENSOR,
     Platform.CLIMATE.value: NEW_CLIMATE,
+    Platform.COVER.value: NEW_COVER,
     Platform.FAN.value: NEW_FAN,
     Platform.LIGHT.value: NEW_LIGHT,
     Platform.SENSOR.value: NEW_SENSOR,
@@ -279,6 +292,27 @@ CENTER_V2_PLATFORM_MAP = {
     "mode": Platform.ALARM_CONTROL_PANEL.value,
 }
 
+# 베스틴 3.0 (아이파크홈 앱). 2.0 과 같은 기기에 시스템 에어컨과 하이브리드
+# 쿡탑이 더해져요. 외출 모드는 앱에도 설정 호출이 없어서 상태만 보여요.
+# BESTIN 3.0 (the 아이파크홈 app): the 2.0 devices plus the system AC and the
+# hybrid cooktop. Neither 3.0 app has a call that sets away mode, so it is a
+# status sensor.
+UNITE3_VERSION = "BESTIN 3.0"
+UNITE3_PLATFORM_MAP = {
+    **CENTER_V2_PLATFORM_MAP,
+    "mode": Platform.BINARY_SENSOR.value,
+    "sysaircon": Platform.CLIMATE.value,
+    "hybridcooktop": Platform.SWITCH.value,
+    # Each outlet's watts, from the outlet reads (MQTT sends on/off only).
+    "electric:powercons": Platform.SENSOR.value,
+    # iPark curtains (UNI2302) and the louver (UNI2301, read only).
+    "curtain2": Platform.COVER.value,
+    "louver": Platform.COVER.value,
+    # Multi-room ventilation (UNI2020): the system is a fan, each room a switch.
+    "multivent": Platform.FAN.value,
+    "multivent:room": Platform.SWITCH.value,
+}
+
 # iPark 앱에는 도어락 제어 경로가 없으므로 이 게이트웨이에서만 읽기 전용입니다.
 # RS-485 와 클라우드는 포크 이전과 같이 switch 입니다.
 # The iPark app has no door lock control endpoint, so the door lock is read-only
@@ -293,24 +327,43 @@ IPARKAPP_PLATFORM_MAP = {
 # device-registry identifiers and unique_ids do not drift across versions;
 # this map is consulted only for what HA shows on screen.
 FRIENDLY_TYPE_NAMES: dict[str, str] = {
-    "livinglight": "Light",
-    "light": "Light",
-    "smartlight": "Light",
-    "electric": "Outlet",
-    "outlet": "Outlet",
-    "temper": "Thermostats",
-    "thermostat": "Thermostats",
+    "livinglight": "Lights",
+    "light": "Lights",
+    "smartlight": "Lights",
+    "electric": "Outlets",
+    "outlet": "Outlets",
+    # 앱의 난방 화면 / The app's 난방 (heating) page. Cooling is a separate
+    # aircon device in the app, so these only ever heat.
+    "temper": "Heating",
+    "thermostat": "Heating",
     "gas": "Gas Valve",
+    "hybridcooktop": "Cooktop Gas Valve",
+    "sysaircon": "Air Conditioner",
     "fan": "Ventilation",
     "ventil": "Ventilation",
+    "multivent": "Room Ventilation",
+    "curtain2": "Curtains",
+    "louver": "Louver",
     "mode": "Away Mode",
     "doorlock": "Door Lock",
     "cutoff": "Standby Cut-off",
-    "heating": "Heating",
+    # RS-485 난방 컨트롤러 / The RS-485 heating controller (bus 0x28).
+    "heating": "Heating Controller",
     "energy": "Energy",
     "elevator": "Elevator",
     "lobby": "Lobby Doors",
-    "car": "Car",
+    "car": "Parking",
+}
+
+# 엔티티 이름을 따로 정하는 하위 유형 / Sub-types with their own entity name.
+# 난방 컨트롤러의 외기 온도는 센서가 아니에요: 단지 서버의 날씨 기온을 월패드가
+# 30분마다 넘겨주고 컨트롤러가 되돌려 주는 값이에요.
+# The heating controller's outside temperature is not a sensor: it is the
+# complex server's weather temperature, handed over by the wallpad every 30
+# minutes and echoed back by the controller.
+ENTITY_NAMES: dict[str, str] = {
+    "heating:outsidetemp": "Weather outside temperature",
+    "multivent": "System",
 }
 
 # 엔티티 표시명 단순화 — v1.4.3.
@@ -349,6 +402,7 @@ SINGLE_CHANNEL_TYPES: set[str] = {"doorlock", "gas", "fan", "ventil"}
 # pinned at a constant 63 °C — a fixed number dressed up as a sensor.
 ENERGY_FRIENDLY_LABELS: dict[str, str] = {
     "mine_elec":   "Electricity",
+    "today_elec":  "Electricity today",
     "avg_elec":    "Electricity (neighbor avg)",
     "mine_gas":    "Gas",
     "avg_gas":     "Gas (neighbor avg)",

@@ -215,10 +215,11 @@ async def main():
     await asyncio.sleep(0.05)
     check("a failed retry does not reschedule", scheduled, [])
     check("nothing pending after the retry", api.feature_status_retry, {})
-    check("one ERROR for three failing polls", len(cap.of(logging.ERROR, "Failed to get gas status")), 1)
-    check("the ERROR comes from the retry", len(cap.of(logging.ERROR, "also on the retry")), 1)
-    check("the ERROR says what result:fail means",
-          len(cap.of(logging.ERROR, "the cloud couldn't reach the device")), 1)
+    # Gas has never answered yet, so the retry's failure is a warning.
+    check("one WARNING for three failing polls", len(cap.of(logging.WARNING, "Failed to get gas status")), 1)
+    check("the WARNING comes from the retry", len(cap.of(logging.WARNING, "also on the retry")), 1)
+    check("the WARNING says what result:fail means",
+          len(cap.of(logging.WARNING, "the cloud couldn't reach the device")), 1)
     check("the first failure only says it will retry",
           len(cap.of(logging.INFO, "Couldn't read gas status (gas/1), retrying in 60 s")), 1)
     check("key marked failed", "gas/1" in api.feature_status_failed, True)
@@ -236,7 +237,7 @@ async def main():
     check("key cleared on recovery", "gas/1" in api.feature_status_failed, False)
     check("a good read schedules no retry", (scheduled, api.feature_status_retry), ([], {}))
     check("one INFO on recovery", len(cap.of(logging.INFO, "gas status read recovered")), 1)
-    check("no second ERROR yet", len(cap.of(logging.ERROR, "Failed to get gas status")), 1)
+    check("no ERROR yet", len(cap.of(logging.ERROR, "Failed to get gas status")), 0)
 
     # It fails again later: a new episode starts with a retry, then an ERROR.
     server["down"] = True
@@ -244,7 +245,7 @@ async def main():
     check("new episode first schedules a retry", [d for d, _ in scheduled], [60])
     scheduled.pop()[1](None)
     await asyncio.sleep(0.05)
-    check("new episode logs ERROR again", len(cap.of(logging.ERROR, "Failed to get gas status")), 2)
+    check("it worked before, so the new episode logs an ERROR", len(cap.of(logging.ERROR, "Failed to get gas status")), 1)
 
     # A startup-style failure that reads fine on the retry logs no ERROR.
     errors = len(cap.of(logging.ERROR, "Failed to get"))

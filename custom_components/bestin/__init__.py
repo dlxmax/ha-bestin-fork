@@ -9,7 +9,7 @@ from datetime import datetime
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_USERNAME, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .const import (
@@ -19,6 +19,7 @@ from .const import (
 from .errors import BestinIparkAppError, IparkAppAuthError
 from .hub import BestinHub
 from .iparkapp_const import CONF_IPARKAPP_SITE
+from .unite3_client import CONF_UNITE3, Unite3AuthError, Unite3Error, Unite3NeedsRegistration
 from .report import (
     FAILED_GATEWAY_KEY,
     SETUP_ERRORS_KEY,
@@ -136,7 +137,7 @@ def _cleanup_car_entity(hass: HomeAssistant, entry: ConfigEntry) -> None:
         and getattr(ent, "device_id", None)
     }
     removed = _remove_entities_matching(hass, entry, _CAR_RE, Platform.EVENT.value)
-    # 빈 "BESTIN Car" 기기도 지워요. / Drop the emptied "BESTIN Car" device too.
+    # 빈 "BESTIN Parking" 기기도 지워요. / Drop the emptied "BESTIN Parking" device too.
     dev_reg = dr.async_get(hass)
     for device_id in device_ids:
         if not er.async_entries_for_device(
@@ -472,6 +473,34 @@ async def _async_setup_iparkapp(
     async_clear_unavailable(hass, entry)
 
 
+async def _async_setup_unite3(
+    hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub
+) -> None:
+    """베스틴 3.0 시작 / Start BESTIN 3.0.
+
+    로그인 거절과 사라진 태블릿 등록은 다시 해도 풀리지 않아서 멈춰요. 계속
+    다시 하면 계정이 잠길 수 있어요. 서버 문제는 HA 가 다시 시도해요.
+    A refused login or a removed tablet registration won't fix itself, so
+    setup stops; retrying could lock the account. Server trouble is retried
+    by HA.
+    """
+    try:
+        await hub.async_initialize_unite3()
+    except (Unite3AuthError, Unite3NeedsRegistration) as ex:
+        _remember_failed_gateway(hass, entry.entry_id, hub)
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        what = (
+            "the tablet registration is gone; remove this entry and add it again"
+            if isinstance(ex, Unite3NeedsRegistration)
+            else "the login was refused; check the ID and password"
+        )
+        raise ConfigEntryError(f"BESTIN 3.0: {what} ({ex})") from ex
+    except Unite3Error as ex:
+        _remember_failed_gateway(hass, entry.entry_id, hub)
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        raise ConfigEntryNotReady(f"BESTIN 3.0 server: {ex}") from ex
+
+
 def _register_hub_device(hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub) -> None:
     """허브 디바이스를 등록하고 v1.4.11 정리 작업을 실행합니다.
 
@@ -581,6 +610,8 @@ async def _log_startup(hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub) 
         version = None
     if CONF_IPARKAPP_SITE in entry.data:
         method = "iPark Smarthome App (old)"
+    elif CONF_UNITE3 in entry.data:
+        method = f"BESTIN 3.0 tablet ({entry.data[CONF_UNITE3].get('vendor')})"
     elif CONF_SESSION not in entry.data:
         method = "local RS-485"
     else:
@@ -604,6 +635,9 @@ async def _async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if CONF_IPARKAPP_SITE in entry.data:
         _register_hub_device(hass, entry, hub)
         await _async_setup_iparkapp(hass, entry, hub)
+    elif CONF_UNITE3 in entry.data:
+        _register_hub_device(hass, entry, hub)
+        await _async_setup_unite3(hass, entry, hub)
     elif CONF_SESSION not in entry.data:
         try:
             connected = await asyncio.wait_for(hub.connect(), timeout=5)

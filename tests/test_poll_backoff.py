@@ -250,6 +250,8 @@ class _Duty:
     def is_active_for(self, room):
         return room in self.active_rooms
 
+    has_preset = is_active_for
+
 
 class _Dev:
     def __init__(self, state):

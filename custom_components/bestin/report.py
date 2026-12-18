@@ -63,6 +63,10 @@ TO_REDACT: set[str] = {
     "title",
     "url",
     "plate",
+    "login_id",
+    "password_enc",
+    "device_id",
+    "identifier",
 }
 
 _IPV4_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
@@ -118,7 +122,7 @@ def collect_secrets(*sources: Any) -> list[str]:
                 # 'iparkapp:<ip>:<user>' 같은 unique_id 의 조각도 포함
                 # Parts of composite ids such as 'iparkapp:<ip>:<user>'.
                 for part in re.split(r"[:|]", text):
-                    if len(part) >= 3 and part != "iparkapp":
+                    if len(part) >= 3 and part not in ("iparkapp", "unite3"):
                         found.add(part)
 
     for source in sources:
@@ -542,9 +546,16 @@ def build_summary_blocks(snapshot: dict[str, Any]) -> list[str]:
         if rows:
             blocks.append(Block(
                 "**패킷 종류 / Packet types**\n\n"
-                + _table(["header/len/cmd", "seen", "bad checksum", "handled", "ignored"], rows),
+                + _table(["header/len(dec)/cmd", "seen", "bad checksum", "handled", "ignored"], rows),
                 _DROP_TABLE,
             ))
+        skipped = gw.get("skipped_headers") or {}
+        if skipped:
+            top = sorted(skipped.items(), key=lambda kv: -kv[1])[:12]
+            blocks.append(
+                "**모르는 헤더로 건너뛴 바이트 / Skipped unknown headers:** "
+                + ", ".join(f"`02 {h}` ×{n}" for h, n in top)
+            )
     elif kind == "center":
         feats = ", ".join(
             f"{f.get('name')}×{f.get('quantity')}"

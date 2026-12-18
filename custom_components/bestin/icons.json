@@ -14,10 +14,55 @@
               "away": "mdi:home-export-outline",
               "vacation": "mdi:airplane",
               "frost": "mdi:snowflake",
-              "boost": "mdi:thermometer-high"
+              "boost": "mdi:thermometer-high",
+              "duty_cycle": "mdi:sine-wave"
             }
           }
         }
+      }
+    },
+    "number": {
+      "valve_open_time": {
+        "default": "mdi:valve-open"
+      },
+      "night_setback_pulses": {
+        "default": "mdi:pulse"
+      },
+      "slab_upkeep_minutes": {
+        "default": "mdi:heating-coil"
+      },
+      "slab_upkeep_ceiling": {
+        "default": "mdi:thermometer-chevron-up"
+      },
+      "boost_minutes": {
+        "default": "mdi:timer-sand"
+      }
+    },
+    "select": {
+      "thermometer": {
+        "default": "mdi:thermometer"
+      },
+      "night_pulses": {
+        "default": "mdi:weather-night"
+      }
+    },
+    "switch": {
+      "night_setback": {
+        "default": "mdi:weather-night"
+      },
+      "boost": {
+        "default": "mdi:rocket-launch-outline",
+        "state": {
+          "on": "mdi:rocket-launch"
+        }
+      }
+    },
+    "time": {
+      "night_setback_start": {
+        "default": "mdi:clock-start"
+      },
+      "night_setback_end": {
+        "default": "mdi:clock-end"
       }
     }
   }

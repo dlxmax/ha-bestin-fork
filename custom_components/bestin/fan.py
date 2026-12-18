@@ -24,6 +24,7 @@ from homeassistant.util.percentage import (
 from .const import (
     CONF_VERSION,
     SMART_HOME_2,
+    UNITE3_VERSION,
     SPEED_STR_LOW,
     NEW_FAN,
     PRESET_NV,
@@ -80,7 +81,7 @@ class BestinFan(BestinDevice, FanEntity):
         # Keep the isinstance guard as cheap insurance against future
         # regressions.
         self._version_exists = getattr(hub.api, CONF_VERSION, False)
-        self._is_v2 = self._version_exists == SMART_HOME_2
+        self._is_v2 = self._version_exists in (SMART_HOME_2, UNITE3_VERSION)
 
         self._supported_features = (
             FanEntityFeature.TURN_ON | FanEntityFeature.TURN_OFF

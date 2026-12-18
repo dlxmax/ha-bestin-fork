@@ -20,6 +20,7 @@ Run with: uv run --with aiohttp python tests/test_v2_polling.py
 import asyncio
 import importlib.util
 import logging
+import math
 import os
 import sys
 import types
@@ -201,7 +202,12 @@ async def feature_handler(request):
     name = request.match_info["name"]
     seen.append(request.path_qs)
     if request.method == "PUT":
-        puts.append(await request.json())
+        body = await request.json()
+        puts.append(body)
+        if name == "thermostat" and body.get("unit") in server["rooms"]:
+            # 적용해요 (현재 온도는 그대로). / Apply it, keeping the current temperature.
+            current = server["rooms"][body["unit"]].split("/")[-1]
+            server["rooms"][body["unit"]] = f"{body['state']}/{current}"
         return web.json_response({"result": "ok"})
     if name == "ventil":
         if not server["ventil_ok"]:
@@ -266,8 +272,8 @@ async def main():
         await api.fetch_feature_status("ventil", 1)
     check("4 failures: not backed off yet", api.read_next_try, {})
     await api.fetch_feature_status("ventil", 1)
-    check("5 failures: backed off for an hour", api.read_next_try, {"ventil/1": clock.t + 3600})
-    check("one INFO says so", len(cap.of(logging.INFO, "has never answered")), 1)
+    check("5 failures: no more reads until a restart", api.read_next_try, {"ventil/1": math.inf})
+    check("one WARNING says so", len(cap.of(logging.WARNING, "until Home Assistant restarts")), 1)
     scheduled.clear()
     api.feature_status_retry.clear()
     seen.clear()
@@ -276,11 +282,12 @@ async def main():
     await api.fetch_feature_status("ventil", 1)
     check("a backed-off read gets no 60 s retry", scheduled, [])
     clock.t += 3601
-    server["ventil_ok"] = True
     seen.clear()
     await api.process_features([{"name": "ventil", "quantity": 1}])
-    check("read again after the hour", seen, ["/v2/api/features/ventil/1/apply"])
-    check("a good read clears the backoff", api.read_next_try, {})
+    check("still skipped after an hour", seen, [])
+    server["ventil_ok"] = True
+    await api._fetch_feature_status("ventil", 1)
+    check("a good read (as after a command) clears it", api.read_next_try, {})
     check("one INFO on the way back", len(cap.of(logging.INFO, "back to normal reads")), 1)
 
     await api.fetch_feature_status("gas", 1)
@@ -357,36 +364,75 @@ async def main():
     Hass.state = "running"
     api._room_sensor_changed(types.SimpleNamespace(
         data={"entity_id": "sensor.room1", "new_state": State("unavailable")}))
-    check("sensor dead while HA runs: the wallpad",
-          api.devices["bestin_thermostat_1"].info.state["current_temperature"], 22.0)
+    # 마지막 값을 둬요. 한 시간 뒤부터 월패드 추정값으로 넘어가요.
+    # The last value holds; after an hour the wallpad estimate takes over.
+    check("sensor dead while HA runs: hold the last value",
+          api.devices["bestin_thermostat_1"].info.state["current_temperature"], 20.9)
+    # 기기 페이지에서 온도계를 바꾸면 다시 불러오지 않고 바로 / The device
+    # page switches the thermometer at once, without a reload.
+    followed, dropped = [], []
+    center.async_track_state_change_event = lambda hass, ids, action: followed.append(
+        ids) or (lambda: dropped.append(ids))
+    check("rooms with a thermometer and a duty cycle", api.room_settings(), (True, True))
+    api.set_room_sensor(1, None)
+    room1 = api.devices["bestin_thermostat_1"].info.state
+    check("picking the wallpad shows the wallpad",
+          (room1["current_temperature"], "temperature_sensor" in room1,
+           "wallpad_temperature" in room1, api.room_sensors.get(1)),
+          (22.0, False, False, None))
+    check("  ...and the duty cycle drops the sensor", api.duty_cycle.get_room(1) is None
+          or api.duty_cycle.get_room(1).sensor_temp is None, True)
+    sensors["sensor.room1b"] = State("20.5")
+    api.set_room_sensor(1, "sensor.room1b")
+    check("picking a sensor follows it", followed[-1], ["sensor.room1b"])
+    check("  ...and shows it at once",
+          api.devices["bestin_thermostat_1"].info.state["current_temperature"], 20.5)
+    api.set_room_sensor(1, "sensor.room1")
+    check("switching sensors drops the old one", dropped, [["sensor.room1b"]])
+    sensors["sensor.room1"] = State("21.4")
+    api._room_sensor_changed(types.SimpleNamespace(
+        data={"entity_id": "sensor.room1", "new_state": State("21.4")}))
+    check("  ...and follows the new one",
+          api.devices["bestin_thermostat_1"].info.state["current_temperature"], 21.4)
+    api.set_room_sensor(2, "sensor.room1b")
+    check("an unmapped room picks a sensor and shows it",
+          api.devices["bestin_thermostat_2"].info.state["current_temperature"], 20.5)
+    api.set_room_sensor(2, None)
+    room2s = api.devices["bestin_thermostat_2"].info.state
+    check("  ...and going straight back shows the wallpad again",
+          (room2s["current_temperature"], "wallpad_temperature" in room2s), (21.0, False))
 
     # --- 5. duty cycle (room 2: wallpad 21, off, no sensor) --------------
     def room2():
         return api.devices["bestin_thermostat_2"].info.state
 
-    check("per-room thermostats offer presets", "comfort" in room2()["preset_modes"], True)
+    check("per-room thermostats offer the duty-cycle presets", room2()["preset_modes"], ["none", "duty_cycle", "away", "frost"])
     check("and start on 'none'", room2()["preset_mode"], "none")
     puts.clear()
     seen.clear()
-    await api.enqueue_command("bestin_thermostat_2", None, preset_mode="comfort")
-    check("picking comfort sends nothing yet", puts, [])
+    sys.modules[type(api.duty_cycle).__module__].VERIFY_DELAY_S = 0
+    await api.enqueue_command("bestin_thermostat_2", None, preset_mode="duty_cycle")
+    check("picking duty_cycle sends nothing yet", puts, [])
     check("the preset shows at once", (room2()["preset_mode"], room2()["set_temperature"]),
-          ("comfort", 22.0))
+          ("duty_cycle", 22.0))
     await api.duty_cycle._tick()
-    # 22 - 21 = 1 °C 아래, 비례대 2 °C → 50 %, 주기 시작이라 켜요 (21 + 5).
-    # 1 °C below 22 with a 2 °C band → 50 %, start of the cycle: on at 21 + 5.
-    check("the tick sends an on pulse at wallpad + 5", puts, [{"unit": "room2", "state": "on/26"}])
-    check("a pulse is not read back at once", seen, ["/v2/api/features/thermostat/1/apply"])
+    # 22 - 21 = 1 °C 아래, 비례대 2 °C → 50 %, 첫 결정이라 바로 켜요 (21 + 1).
+    # 1 °C below 22 with a 2 °C band → 50 %, first decision: on at 21 + 1.
+    check("the tick sends an on pulse at wallpad + 1", puts, [{"unit": "room2", "state": "on/22"}])
+    check("a pulse is read back to confirm it", seen,
+          ["/v2/api/features/thermostat/1/apply", "/v2/api/features/thermostat/1/apply?unit=room2"])
+    # 기본 펄스 3분, 50 % → 휴지는 최소 15분. Default 3 min pulse, 50 % → 15 min rest floor.
     check("the duty cycle shows as attributes",
-          (room2()["duty_cycle_phase"], room2()["duty_cycle_pct"], room2()["duty_cycle_period_s"]),
-          ("on", 50.0, 900))
+          (room2()["duty_cycle_phase"], room2()["duty_cycle_pct"],
+           room2()["duty_cycle_valve_open_s"], room2()["duty_cycle_rest_s"]),
+          ("on", 50.0, 180, 900))
     check("a duty-cycled room counts as heating", api._thermostat_heating("room2"), True)
     check("the pulse logs at debug only",
-          len(cap.of(logging.INFO, "room2=on/26")), 0)
-    server["rooms"]["room2"] = "on/26/21"
+          len(cap.of(logging.INFO, "room2=on/22")), 0)
+    server["rooms"]["room2"] = "on/22/21"
     await api.fetch_feature_status("thermostat", 1, "room2")
     check("a read shows the user's setpoint, not the pulse",
-          (room2()["set_temperature"], room2()["preset_mode"]), (22.0, "comfort"))
+          (room2()["set_temperature"], room2()["preset_mode"]), (22.0, "duty_cycle"))
     puts.clear()
     await api.enqueue_command("bestin_thermostat_2", None, room="on/24/21")
     check("a new setpoint goes to the controller, not the wallpad",
@@ -394,18 +440,51 @@ async def main():
           ([], 24.0, 24.0))
     await api.enqueue_command("bestin_thermostat_2", None, room="off/24")
     check("turning off is sent", puts, [{"unit": "room2", "state": "off/24"}])
-    check("and ends the preset", (api.duty_cycle.is_active_for(2), room2()["preset_mode"]),
-          (False, "none"))
+    check("and pauses the preset", (api.duty_cycle.is_active_for(2), room2()["preset_mode"]),
+          (False, "duty_cycle"))
     check("its attributes go", "duty_cycle_phase" in room2(), False)
+    puts.clear()
+    await api.enqueue_command("bestin_thermostat_2", None, room="on/23/21")
+    check("turning on resumes it without a passthrough command",
+          (puts, api.duty_cycle.is_active_for(2), room2()["set_temperature"]), ([], True, 23.0))
+    # 쉬는 중 벽에서 켜고 25도로: 목표가 돼요. On at the wall at 25 during a rest.
+    api.duty_cycle.turn_off(2, 23.0)
+    server["rooms"]["room2"] = "on/25/21"
+    await api.fetch_feature_status("thermostat", 1, "room2")
+    check("a change at the wall becomes the target",
+          (api.duty_cycle.is_active_for(2), room2()["set_temperature"]), (True, 25.0))
     puts.clear()
     await api.enqueue_command("bestin_thermostat_2", None, preset_mode="none")
     check("'none' turns on at 22", puts, [{"unit": "room2", "state": "on/22"}])
     server["rooms"]["room2"] = "off/20/21"
     await api.fetch_feature_status("thermostat", 1, "room2")
-    check("restore after a restart", api.restore_duty_cycle_state("2", "boost", None), True)
-    check("restored preset shows", (room2()["preset_mode"], room2()["set_temperature"]),
-          ("boost", 23.0))
+    check("restore after a restart", api.restore_duty_cycle_state("2", "boost", None, True), True)
+    check("an old preset restores as the duty cycle at its temperature", (room2()["preset_mode"], room2()["set_temperature"]),
+          ("duty_cycle", 23.0))
     await api.duty_cycle._tick()
+    server["rooms"]["room3"] = "off/22/20"
+    await api.fetch_feature_status("thermostat", 1, "room3")
+    check("an off room restores paused, and the card shows its preset",
+          (api.restore_duty_cycle_state("3", "comfort", 21.0, False),
+           api.duty_cycle.is_active_for(3), api.devices["bestin_thermostat_3"].info.state["preset_mode"],
+           api.devices["bestin_thermostat_3"].info.state["set_temperature"]),
+          (True, False, "duty_cycle", 21.0))
+    # HA 가 엔티티를 추가하면서 바로 복원하는 경우 (재로드 때 그랬어요).
+    # HA restores while the entity is being added (as on a reload).
+    def add_and_restore(signal, device):
+        if device.unique_id.startswith("bestin_thermostat_4"):
+            # 엔티티는 만들어질 때 먼저 등록돼요. / The entity registers first.
+            api.entity_groups.setdefault(device.domain, set()).add(device.unique_id)
+            api.restore_duty_cycle_state("4", "comfort", 22.0, False)
+
+    api.add_device_callback = add_and_restore
+    server["rooms"]["room4"] = "off/22/20"
+    await api.fetch_feature_status("thermostat", 1, "room4")
+    room4 = api.devices["bestin_thermostat_4"].info.state
+    check("a restore while the entity is added is not overwritten by the read",
+          (room4["preset_mode"], room4.get("duty_cycle_pct"), room4["set_temperature"]),
+          ("duty_cycle", None, 22.0))
+    api.add_device_callback = lambda *a: None
 
     # --- 3. energy ---------------------------------------------------------
     energy_reads = []

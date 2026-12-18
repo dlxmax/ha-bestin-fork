@@ -423,6 +423,11 @@ _car_row = diagnostics._devices(_car_hub)[0]["state"]
 check("diagnostics device dump hides the plate", "임시12345" in _car_row, False)
 check("  ...and keeps the event", "entered" in _car_row, True)
 
+# RS-485: headers the framer skipped are listed, most frequent first.
+_rs = "\n\n".join(report.build_summary_blocks({"integration": {}, "gateway": {
+    "kind": "rs485", "packets_total": 0, "skipped_headers": {"11": 3, "21": 9}}}))
+check("rs485 lists skipped headers", "`02 21` ×9, `02 11` ×3" in _rs, True)
+
 # The center line names the complex features, the car read mode and backed-off reads.
 _center = "\n\n".join(report.build_summary_blocks({"integration": {}, "gateway": {
     "kind": "center", "version": "2.0", "features": [{"name": "light", "quantity": 2}],

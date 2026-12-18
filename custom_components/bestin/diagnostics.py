@@ -23,6 +23,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
 from .const import CONF_SESSION, DOMAIN
+from .unite3_client import CONF_UNITE3
 from .iparkapp_const import CONF_IPARKAPP_SITE
 from .report import (
     FAILED_GATEWAY_KEY,
@@ -42,6 +43,8 @@ def gateway_kind(entry: ConfigEntry) -> str:
     """연결 방식 이름 / Short name of the connection type."""
     if CONF_IPARKAPP_SITE in entry.data:
         return "iparkapp"
+    if CONF_UNITE3 in entry.data:
+        return "unite3"
     if CONF_SESSION not in entry.data:
         return "rs485"
     if "username" in entry.data:
@@ -99,6 +102,9 @@ def _site(entry: ConfigEntry) -> tuple[str | None, str | None]:
     site = entry.data.get(CONF_IPARKAPP_SITE)
     if isinstance(site, dict):
         return site.get("sitecode"), site.get("sitename")
+    unite3 = entry.data.get(CONF_UNITE3)
+    if isinstance(unite3, dict):
+        return unite3.get("site"), unite3.get("site_name")
     session = entry.data.get(CONF_SESSION)
     if isinstance(session, dict):
         return session.get("site"), session.get("site_name")

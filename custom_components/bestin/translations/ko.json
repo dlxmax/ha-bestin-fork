@@ -6,6 +6,7 @@
                 "description": "대부분 IPARK 스마트홈 연동을 사용해요. 공식 앱처럼 단지 서버를 통해 통신해요. 월패드에 RS-485 소켓이나 직렬 어댑터가 있다면 로컬 통신을 선택하세요. 'iPark 스마트홈 앱 (예전)'은 기존 iPark 앱 서버를 아직 사용하는 단지만 고르세요.",
                 "menu_options": {
                     "center": "IPARK 스마트홈 연동 / IPARK Smart Home Integration",
+                    "unite3": "베스틴 3.0 / 아이파크홈 앱 / BESTIN 3.0 / 아이파크홈 app",
                     "local": "로컬 통신 연결 / Local Communication Connection",
                     "iparkapp": "iPark 스마트홈 앱 (예전) / iPark Smarthome App (old)"
                 }
@@ -43,7 +44,7 @@
                     "password": "비밀번호 / Password"
                 },
                 "data_description": {
-                    "server": "단지 목록을 불러오지 못했을 때만 보여요. 예: https://xxx.hdc-smart.com / Shown only when the complex list could not be loaded. For example https://xxx.hdc-smart.com"
+                    "server": "단지 목록을 불러오지 못했을 때만 보여요. 예: {server_example} / Shown only when the complex list could not be loaded. For example {server_example}"
                 }
             },
             "center_v2_region": {
@@ -107,10 +108,40 @@
                     "username": "사용자 이름 / Username",
                     "password": "비밀번호 / Password"
                 }
+            },
+            "unite3": {
+                "title": "베스틴 3.0 / 아이파크홈 / BESTIN 3.0 / 아이파크홈",
+                "description": "공식 태블릿 앱과 같은 방식으로 로그인하므로 휴대폰 앱은 로그아웃되지 않아요. 이 계정의 태블릿 자리는 Home Assistant가 사용해요. 베스틴스마트홈3.0 또는 아이파크홈 앱의 아이디와 비밀번호를 입력해 주세요. 새로 추가된 연결 방식(알파)이에요.\n\nSigns in the way the official tablet app does, so the phone app stays logged in. Home Assistant takes this account's tablet slot. Enter the ID and password of the 베스틴스마트홈3.0 or 아이파크홈 app. This connection is new (alpha).{report}",
+                "data": {
+                    "app": "앱 / App",
+                    "username": "아이디 / ID",
+                    "password": "비밀번호 / Password"
+                }
+            },
+            "unite3_register": {
+                "title": "태블릿 등록 / Register the tablet",
+                "description": "이 계정에는 아직 등록된 태블릿이 없어요. Home Assistant를 한 번만 등록하면 돼요.\n1. 월패드에서 설정 > 모바일 기기등록으로 들어가 등록(+)을 눌러 주세요.\n2. 단지를 선택하고 동과 호수를 입력한 뒤 제출해 주세요. 월패드에 6자리 번호가 표시돼요.\n\nThis account has no tablet registered yet. Register Home Assistant once:\n1. On the wallpad, open 설정 > 모바일 기기등록 and press 등록 (+).\n2. Pick your complex, enter your dong and ho, then submit. The wallpad shows a 6-digit code.{report}",
+                "data": {
+                    "site": "단지 / Apartment complex",
+                    "dong": "동 / Dong (building)",
+                    "ho": "호수 / Ho (unit)"
+                },
+                "data_description": {
+                    "dong": "주소에 적힌 그대로 입력해 주세요. 예: 101 / As in your address, for example 101.",
+                    "ho": "주소에 적힌 그대로 입력해 주세요. 예: 1203 / As in your address, for example 1203."
+                }
+            },
+            "unite3_verify": {
+                "title": "월패드 번호 / Wallpad code",
+                "description": "월패드에 표시된 6자리 번호를 입력해 주세요. / Enter the 6-digit code shown on the wallpad.{report}",
+                "data": {
+                    "code": "월패드 번호 / Code on the wallpad"
+                }
             }
         },
         "abort": {
-            "single_instance_allowed": "하나만 설정할 수 있어요. / Only a single configuration is allowed."
+            "single_instance_allowed": "하나만 설정할 수 있어요. / Only a single configuration is allowed.",
+            "already_configured": "이미 설정된 세대예요. / This home is already set up."
         },
         "error": {
             "connect_failed": "연결하지 못했어요. / Connection failed.",
@@ -120,7 +151,9 @@
             "unknown": "알 수 없는 오류가 났어요. / An unknown error has occurred.",
             "unknown_detail": "예상하지 못한 오류: {err} / Unexpected error: {err}",
             "registration_failed": "등록하지 못했어요. {err} / Registration failed. {err}",
-            "verify_failed": "번호가 올바르지 않아요. {err} / The code was not accepted. {err}"
+            "verify_failed": "번호가 올바르지 않아요. {err} / The code was not accepted. {err}",
+            "connect_failed_detail": "3.0 서버에 연결하지 못했어요. {err} / Could not reach the 3.0 server. {err}",
+            "unite3_already_registered": "이 세대에는 이미 태블릿이 등록되어 있어요. 아무것도 초기화하지 않았어요. 월패드의 모바일 기기 목록(설정 > 모바일 기기등록)에서 기존 태블릿을 삭제한 뒤 다시 시도해 주세요. / A tablet is already registered for this home. Nothing was reset. Delete the other tablet in the wallpad's mobile device list (설정 > 모바일 기기등록), then try again."
         }
     },
     "options": {
@@ -134,21 +167,17 @@
             },
             "settings": {
                 "title": "사용자 옵션 조정 / Adjust User Options",
-                "description": "온도조절기 (난방) 는 표준 HA 프리셋 (Comfort / Eco / Sleep / Away / Vacation / Frost / Boost) 을 방마다 지원해요. iPark 스마트홈 앱 옵션과 스마트홈 2.0 방별 온도조절기에서는 슬로우 듀티 사이클 (시간 비례 제어) 도 함께 적용돼요. 야간 setback / 휴가 / 외출 자동화는 `blueprints/automation/bestin/` 의 HA Blueprint 3 개를 가져와 쓰세요. 자세한 내용은 [iPark 스마트홈 앱 가이드]({duty_cycle_guide_url}) 를 보세요. / Thermostats expose standard HA presets per-room. On the iPark Smarthome App option and on Smart Home 2.0 per-room thermostats these also engage a software slow duty cycle (time-proportional control, not high-frequency PWM). Use the three importable HA Blueprints under `blueprints/automation/bestin/` for night setback / vacation / away schedules. See the [iPark Smarthome App guide]({duty_cycle_guide_url}) for details.\n\n객실 온도 센서 (선택, iPark 스마트홈 앱과 스마트홈 2.0): 앱이나 스마트홈 2.0 서버로는 월패드 온도가 정수로 내려서 오고, 월패드 센서는 실제보다 높게 읽힐 때가 많아요. 방마다 HA 온도 센서를 고르면 온도조절기가 그 값을 보여 줘요. 듀티 사이클 프리셋도 그 값으로 제어해요. 월패드 값은 `wallpad_temperature` 속성에 남아요. 비워 두면 월패드 값을 그대로 써요. / Room temperature sensors (optional, iPark Smarthome App and Smart Home 2.0): pick an HA sensor per room and the thermostat shows it, and the duty cycle presets control on it. Leave empty to use the wallpad.\n{rooms}",
+                "description": "듀티 사이클이 있는 온도조절기(RS-485, 스마트홈 1.0, iPark 스마트홈 앱 옵션, 스마트홈 3.0, 스마트홈 2.0의 방별 온도조절기)는 프리셋이 네 가지예요. 월패드 제어(월패드가 자체 센서로 방을 관리해요), 듀티 사이클(정한 목표 온도까지 HA가 방을 펄스로 데워요), 외출, 동파 방지예요. 방별 온도조절기가 아닌 2.0 온도조절기는 온도만 변경하는 표준 프리셋을 그대로 사용해요. 방마다 온도계와 밸브 열림 시간, 그리고 듀티 사이클 프리셋인 방에 적용되는 야간 절약은 BESTIN Heating 기기 페이지에서 설정해요. 휴가 및 외출 자동화는 `blueprints/automation/bestin/` 경로의 HA Blueprint를 가져다 쓰세요. 자세한 내용은 [iPark 스마트홈 앱 가이드]({duty_cycle_guide_url})를 보세요. / Thermostats with the duty cycle (RS-485, Smart Home 1.0, the iPark Smarthome App option, Smart Home 3.0, and Smart Home 2.0 per-room thermostats) have four presets: Wall unit (the wall unit runs the room on its own sensor), Duty cycle (HA heats the room in pulses up to the target you set), Away and Frost. 2.0 thermostats that aren't per-room keep the standard presets, which only set a temperature. Each room's thermometer and valve open time, and the night setback for rooms on the Duty cycle preset, are set on the BESTIN Heating device page. Use the importable HA Blueprints under `blueprints/automation/bestin/` for vacation / away schedules. See the [iPark Smarthome App guide]({duty_cycle_guide_url}) for details.",
                 "data": {
                     "max_send_retry": "최대 전송 재시도 / Max Send Retry",
                     "packet_viewer": "패킷 뷰어 / Packet Viewer",
                     "scan_interval": "스캔 간격 (분) / Scan Interval (minutes)",
                     "car_poll": "차량 입출차 / Car entries",
-                    "room_temp_sensor_1": "1번 방 온도 센서 / Room 1 temperature sensor",
-                    "room_temp_sensor_2": "2번 방 온도 센서 / Room 2 temperature sensor",
-                    "room_temp_sensor_3": "3번 방 온도 센서 / Room 3 temperature sensor",
-                    "room_temp_sensor_4": "4번 방 온도 센서 / Room 4 temperature sensor",
-                    "room_temp_sensor_5": "5번 방 온도 센서 / Room 5 temperature sensor",
-                    "room_temp_sensor_6": "6번 방 온도 센서 / Room 6 temperature sensor"
+                    "duty_pulse_order": "펄스 순서 (방 번호, 바닥 배관이 작은 방부터) / Pulse order (rooms, smallest floor coil first)"
                 },
                 "data_description": {
-                    "car_poll": "단지 주차장에 차량이 들어오거나 나갈 때 차량 번호와 함께 이벤트를 보내요. 자동화에 쓰려면 '2분마다'를 고르세요. 정기 조회와 함께 사용하면 이벤트가 스캔 간격만큼 늦게 올 수 있어요. / Fires an event with the plate when a car enters or leaves the complex's car park. Pick every 2 minutes if an automation uses it; with the regular update, events can arrive up to one scan interval late."
+                    "car_poll": "단지 주차장에 차량이 들어오거나 나갈 때 차량 번호와 함께 이벤트를 보내요. 자동화에 쓰려면 '2분마다'를 고르세요. 정기 조회와 함께 사용하면 이벤트가 스캔 간격만큼 늦게 올 수 있어요. / Fires an event with the plate when a car enters or leaves the complex's car park. Pick every 2 minutes if an automation uses it; with the regular update, events can arrive up to one scan interval late.",
+                    "duty_pulse_order": "쉼표로 구분한 방 번호예요. 예: 5,3,4,2,1. 여기에 적은 방들은 동시에 펄스하지 않아요. 한 방이 휴지를 모두 마치면, 휴지가 반 이상 지난 방들이 함께 이 순서대로 하나씩 이어서 펄스해요. 그래서 첫 펄스 이후부터는 분배기에 뜨거운 물이 차 있는 상태에서 밸브가 열려요. 바닥 배관이 가장 작은 방을 맨 앞에 두고, 가장 큰 방을 맨 뒤에 두세요. 빈칸으로 비워 두면 방마다 따로 작동해요. / Room numbers separated by commas, for example 5,3,4,2,1. The listed rooms never pulse together. When one has finished its rest, every listed room at least halfway through its rest pulses with it, one after another in this order, so every pulse after the first opens onto a manifold full of hot water. Put the room with the smallest floor coil first and the biggest last. Leave empty to let each room run on its own."
                 }
             },
             "report": {
@@ -169,6 +198,92 @@
                 "off": "끄기 / Off",
                 "regular": "정기 조회와 함께 / With the regular update",
                 "fast": "2분마다 (자동화용) / Every 2 minutes (for automations)"
+            }
+        },
+        "unite3_app": {
+            "options": {
+                "bestin": "베스틴스마트홈3.0 / BESTIN Smart Home 3.0",
+                "ipark": "아이파크홈 / IPARK Home"
+            }
+        }
+    },
+    "entity": {
+        "climate": {
+            "thermostat": {
+                "state_attributes": {
+                    "preset_mode": {
+                        "state": {
+                            "none": "월패드 제어 / Wall unit",
+                            "duty_cycle": "듀티 사이클 / Duty cycle",
+                            "away": "외출 / Away",
+                            "frost": "동파 방지 / Frost",
+                            "comfort": "쾌적 / Comfort",
+                            "eco": "절약 / Eco",
+                            "sleep": "수면 / Sleep",
+                            "vacation": "휴가 / Vacation",
+                            "boost": "급속 / Boost"
+                        }
+                    }
+                }
+            }
+        },
+        "number": {
+            "valve_open_time": {
+                "name": "{num}. {room} 밸브 열림 시간"
+            },
+            "night_setback_pulses": {
+                "name": "듀티 사이클 야간 시간당 펄스"
+            },
+            "slab_upkeep_minutes": {
+                "name": "듀티 사이클 바닥 유지 최대 펄스 간격"
+            },
+            "slab_upkeep_ceiling": {
+                "name": "듀티 사이클 바닥 유지 중단 온도차"
+            },
+            "boost_minutes": {
+                "name": "듀티 사이클 부스트 시간"
+            }
+        },
+        "select": {
+            "thermometer": {
+                "name": "{num}. {room} 온도계",
+                "state": {
+                    "wallpad": "월패드 / Wallpad"
+                }
+            },
+            "night_pulses": {
+                "name": "{num}. {room} 야간 시간당 펄스",
+                "state": {
+                    "house": "난방 설정 따르기",
+                    "off": "야간 한도 없음"
+                }
+            }
+        },
+        "sensor": {
+            "heating_valve_open_today": {
+                "name": "오늘 밸브 열린 시간"
+            },
+            "valve_open_today": {
+                "name": "{num}. {room} 오늘 밸브 열린 시간"
+            },
+            "duty": {
+                "name": "{num}. {room} 듀티"
+            }
+        },
+        "switch": {
+            "night_setback": {
+                "name": "듀티 사이클 야간 절약"
+            },
+            "boost": {
+                "name": "{num}. {room} 부스트"
+            }
+        },
+        "time": {
+            "night_setback_start": {
+                "name": "듀티 사이클 야간 절약 시작"
+            },
+            "night_setback_end": {
+                "name": "듀티 사이클 야간 절약 종료"
             }
         }
     },

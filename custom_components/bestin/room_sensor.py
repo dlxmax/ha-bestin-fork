@@ -6,8 +6,13 @@ The same rules as iparkapp.py (its functions, carried over).
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfTemperature
 from homeassistant.core import CoreState, HomeAssistant, State
+
+from .const import LOGGER
 
 
 def room_sensor_celsius(state: State | None) -> float | None:
@@ -45,3 +50,75 @@ def room_temperature(
     if hass.state is not CoreState.running:
         return previous
     return wallpad
+
+
+def room_sensor_reading(state: State | None) -> tuple[float | None, datetime | None]:
+    """센서 값과 마지막 보고 시각 / The sensor's value and when it last reported.
+
+    시각은 듀티 사이클 제어기처럼 시스템 현지 시각이에요 (tz 없음). 지그비
+    센서가 조용해지면 상태는 남아도 이 시각은 멈춰요.
+    The time is naive system local time, like the duty-cycle controller's.
+    When a Zigbee sensor goes quiet its state stays but this time stops.
+    """
+    temp = room_sensor_celsius(state)
+    if temp is None or state is None:
+        return temp, None
+    at = getattr(state, "last_reported", None) or getattr(state, "last_updated", None)
+    return temp, naive_local(at) if at is not None else None
+
+
+def naive_local(at: datetime) -> datetime:
+    """aware 시각을 시스템 현지 naive 시각으로 / An aware time as naive system local time."""
+    return at.astimezone().replace(tzinfo=None)
+
+
+async def seed_room_history(
+    hass: HomeAssistant,
+    controller: Any,
+    room: int,
+    sensor_entity: str,
+    climate_entity: str | None,
+) -> None:
+    """기록에서 월패드와 센서의 차이를 배워요 / Learn the wallpad difference
+    for one room from the recorder's last 24 h, so the fallback works right
+    after a restart. Without the recorder or the climate entity, the
+    controller learns live instead."""
+    if climate_entity is None or "recorder" not in hass.config.components:
+        return
+    try:
+        from homeassistant.components.recorder import get_instance, history
+    except ImportError:
+        return
+    start = datetime.now(timezone.utc) - timedelta(hours=24)
+
+    def _load(entity_id: str) -> list[State]:
+        return history.state_changes_during_period(
+            hass, start, None, entity_id, include_start_time_state=True
+        ).get(entity_id, [])
+
+    try:
+        recorder = get_instance(hass)
+        climate_rows = await recorder.async_add_executor_job(_load, climate_entity)
+        sensor_rows = await recorder.async_add_executor_job(_load, sensor_entity)
+    except Exception as ex:  # noqa: BLE001
+        LOGGER.debug("room %s history for the sensor fallback failed: %s", room, ex)
+        return
+    wall: list[tuple[datetime, float]] = []
+    for row in climate_rows:
+        attrs = row.attributes
+        value = attrs.get("wallpad_temperature")
+        if value is None and "temperature_sensor" not in attrs:
+            value = attrs.get("current_temperature")
+        try:
+            wall.append((naive_local(row.last_updated), float(value)))
+        except (TypeError, ValueError):
+            continue
+    sensor = [
+        (naive_local(row.last_updated), room_sensor_celsius(row)) for row in sensor_rows
+    ]
+    added = controller.seed_sensor_history(room, wall, sensor)
+    if added:
+        LOGGER.debug(
+            "room %s: learned the wallpad offset from %d history samples (%.2f)",
+            room, added, controller.get_room(room).wall_offset() or 0.0,
+        )

@@ -100,24 +100,36 @@ HDC는 예전 단지 서버를 하나씩 2.0으로 옮기고 있어요. 예전 �
 방마다 온도조절기가 있어요. 난방 중인 방은 5분마다, 꺼진 방은 30분마다 읽어요. HA에서 바꾼 방은 5분 뒤에 다시 읽어요. 월패드에서 켠 방은 다음 읽기(최대 30분 뒤)에 반영돼요.  
 *Each room has a thermostat. A heating room is read every 5 minutes, a room that's off every 30 minutes. A room changed from HA is read again 5 minutes later. A room turned on at the wallpad shows up on its next read, at most 30 minutes later.*
 
-**설정 > 기기 및 서비스 > BESTIN > ⚙ > 설정 변경**에서 방마다 HA 온도 센서를 고르면 온도조절기가 그 센서 값을 보여 줘요. 2.0 서버로는 월패드 온도가 정수로 내려서 오고, 실제보다 높게 읽힐 때가 많아요. 월패드 값은 `wallpad_temperature` 속성에 남아요.  
-*In __Settings > Devices & services > BESTIN > ⚙ > Change settings__, pick an HA temperature sensor for a room and its thermostat shows that sensor. Through the 2.0 server the wallpad's temperature arrives rounded down to whole degrees and often reads high. The wallpad's reading stays available as the `wallpad_temperature` attribute.*
+방마다 사용할 온도계는 **설정 > 기기 및 서비스 > BESTIN > BESTIN Heating** 기기 페이지의 구성 항목에서 골라요. HA 온도 센서를 선택하면 온도조절기가 해당 센서 값을 보여 줘요. 2.0 서버에서는 월패드 온도가 정수로 내려와 실제 온도보다 높게 읽힐 때가 많아요. 원래 월패드 값은 `wallpad_temperature` 속성에 남아요. 구성을 바꾸더라도 통합을 다시 불러올 필요 없이 바로 적용돼요.  
+*Pick each room's thermometer in the Configuration section of the __Settings > Devices & services > BESTIN > BESTIN Heating__ device page. With an HA temperature sensor picked, the thermostat shows that sensor. Through the 2.0 server the wallpad's temperature arrives rounded down to whole degrees and often reads high. The wallpad's reading stays available as the `wallpad_temperature` attribute. A change applies at once, without reloading the integration.*
 
-프리셋(Comfort, Eco, Sleep, Away, Vacation, Frost, Boost)을 고르면 iPark 스마트홈 앱 방식과 같은 슬로우 듀티 사이클이 그 방을 10~30분 주기로 켰다 껐다 하면서 온도를 맞춰요. 방 온도 센서를 골랐으면 그 센서 값으로 제어해요. 방을 끄면 프리셋도 풀려요. None은 22도로 켜기만 해요.  
-*Pick a preset (Comfort, Eco, Sleep, Away, Vacation, Frost, Boost) and the same slow duty cycle as on the iPark Smarthome App route turns that room on and off in 10 to 30 minute cycles to hold the temperature. With a room sensor picked, it controls on that sensor. Turning the room off ends the preset. None just turns the room on at 22°.*
+방별 온도조절기에는 월패드 제어, 듀티 사이클, 외출, 동파 방지까지 네 가지 프리셋이 있어요. '듀티 사이클'을 선택하면 iPark 스마트홈 앱 방식과 같이 일정한 길이의 펄스를 해당 방에 보내고, 방이 목표 온도보다 얼마나 낮은지에 따라 펄스 사이의 휴지 시간을 바꾸어가며 설정 온도를 맞추어요. 펄스 한 번의 밸브 열림 시간도 같은 기기 페이지에서 방마다 정해요. 듀티 사이클 프리셋인 방에 적용되는 야간 절약도 같은 페이지에 있어요([iPark 스마트홈 앱 가이드](iparkapp.md#야간-절약--night-setback) 참고). 방 온도계를 지정했다면 해당 센서 값으로 제어해요. 프리셋이 작동하는 동안 온도조절기는 계속 '난방' 상태로 표시되고, 펄스 중에는 '난방 중', 쉬는 중에는 '대기'로 표시돼요. 방을 끄면 프리셋은 기억한 채 멈추고, 다시 켜면 이어서 작동해요. '월패드 제어'를 선택해야만 기존 프리셋 설정이 해제돼요. '월패드 제어'를 고르면 22도로 켠 다음, 월패드가 자체 센서로 방 온도를 맞춰요.  
+*Per-room thermostats have four presets: Wall unit, Duty cycle, Away and Frost. Pick Duty cycle and the same duty cycle as on the iPark Smarthome App route sends that room fixed-length pulses and varies the rest between them by how far the room is below the target you set. Each room's valve open time, the length of one pulse, is set on the same device page, and so is the night setback for rooms on the Duty cycle preset (see the [iPark Smarthome App guide](iparkapp.md#야간-절약--night-setback)). With a room thermometer picked, it controls on that sensor. While a preset runs the thermostat shows Heat, with Heating during a pulse and Idle during a rest. Turning a room off pauses its preset and turning it back on resumes it. Only picking Wall unit clears the preset. Wall unit turns the room on at 22° and leaves it to the wallpad's own sensor.*
+
+스마트홈 1.0 온도조절기도 동일한 프리셋과 설정을 사용해요. 스마트홈 1.0은 평소에 30분마다 조회하지만, 프리셋이 적용된 방은 5분마다 읽어와요.  
+*Smart Home 1.0 thermostats have the same presets and settings. 1.0 is normally polled every 30 minutes, but rooms on a preset are read every 5 minutes.*
+
+프리셋이 작동하는 동안 월패드는 HA의 리모컨처럼 동작해요. 월패드에서 온도를 바꾸면 그 온도가 목표 온도가 되고, 끄면 프리셋이 멈추며, 켜면 다시 작동해요. 난방이 쉬는 중에 켜면 방이 차가울 때 바로 펄스를 보내요. 외출, 동파 방지 상태에서 월패드의 온도를 바꾸면 누군가 집에 돌아왔다는 뜻으로 보고 프리셋이 끝나며 월패드가 제어를 맡아요. 동파 방지는 월패드에서 꺼도 지금 펄스만 끝나고 동파 방지는 계속돼요. 월패드에서 바꾼 내용은 다음 읽기(최대 5분 뒤)에 반영되고, 펄스를 시작하거나 끝내기 직전에도 한 번 더 읽기 때문에 방금 바꾼 값을 덮어쓰지 않아요. 보낸 명령은 바로 다시 읽어 확인하고, 클라우드 서버가 적용하지 않았으면 다시 보내요.  
+*While a preset runs, the wallpad works as a remote for HA. A temperature set at the wallpad becomes the target, off pauses the preset and on resumes it. Turning it on during a rest sends a pulse at once if the room is cold. On Away and Frost, a new temperature at the wallpad means someone is home, so the preset ends and the wallpad takes over. Frost guards against freezing, so turning it off at the wallpad only ends the current pulse. A change at the wallpad shows up on the next read (at most 5 minutes later), and the room is also read just before each pulse starts or ends, so a change made moments earlier is not overwritten. Each command is read back right after it is sent, and sent again if the cloud server did not apply it.*
 
 ### 에너지 / Energy
 
 단지에서 에너지 사용량을 제공하면 전기, 수도, 가스, 온수, 난방마다 센서가 두 개씩 생겨요. 이번 달 우리 집 사용량과 평균값이에요. 전기는 같은 평형 평균(앱의 "동일평균", `neighbor avg`)이고, 나머지는 단지 평균(`complex avg`)이에요. 서버가 같은 평형 평균을 정수로만 보내서, 값이 작은 수도, 가스, 온수, 난방은 0이나 1처럼 거칠게 나오거든요. 공식 앱의 에너지 화면과 동일한 값이며, 매시 10분에 갱신돼요(단지 서버가 매시 7분쯤 값을 올려요). 우리 집 사용량은 HA 에너지 대시보드에 추가할 수 있어요.  
 *If your complex provides energy usage, you get two sensors each for electricity, water, gas, hot water and heating: this month's usage for your home and an average. Electricity shows the average of same-size homes (the app's "동일평균", `neighbor avg`); the rest show the complex average (`complex avg`). The server sends the same-size average only as whole numbers, which is too coarse for the small water, gas, hot water and heating figures. The figures match the official app's energy screen and refresh at 10 past each hour (the complex server posts new values about 7 past). Your home's usage can be added to the HA Energy dashboard.*
 
+2.0 서버는 하루 단위 사용량 데이터도 제공해요. 에너지 기기에 "Electricity today" 센서(오늘 0시부터 시작해 매시 갱신됨)가 생기고, 날마다의 전기 사용량은 장기 통계 `bestin:electricity_daily`에 저장돼요. 처음 시작할 때 서버에 남아 있는 날들(약 두 달 치)을 채워 넣어요. 서버가 데이터를 누락한 날은 그래프에서 빈 상태로 나와요. 날마다 막대 형태로 확인하는 카드와 난방 밸브 열린 시간은 [iPark 스마트홈 앱 가이드](iparkapp.md#날별-그래프--daily-chart)를 참고해 주세요.  
+*The 2.0 server also gives use per day. The energy device gets an "Electricity today" sensor (from midnight, refreshed hourly), and electricity per day is saved as the long-term statistic `bestin:electricity_daily`. The first start fills in the days the server still has (about two months). Days the server left out show as gaps in the chart. For a card with daily bars, and the heating valve open time, see the [iPark Smarthome App guide](iparkapp.md#날별-그래프--daily-chart).*
+
 ### 차량 입출차 / Car entries
 
-단지 주차장에 우리 집 차량이나 방문 차량이 들어오거나 나가면 'Car' 이벤트 엔티티가 기록마다 이벤트를 하나씩 보내요. 이벤트 종류는 공식 앱과 같은 entered(입차), exited(출차), parked(주차)이고, 차량 번호(plate), 위치(location), 시각(time) 정보가 함께 와요. 단지에서 기록하는 종류의 이벤트만 전달되는데, 입차만 기록하는 단지도 있어요.  
-*When a resident's or a visitor's car enters or leaves the complex's car park, the "Car" event entity fires one event per record. The event types follow the official app: entered (입차), exited (출차) and parked (주차), with the plate, location and time. Only what the complex records arrives; some complexes record entries only.*
+단지 주차장에 우리 집 차량이나 방문 차량이 들어오거나 나가면 'Parking' 이벤트 엔티티가 기록마다 이벤트를 하나씩 보내요. 이벤트 종류는 공식 앱과 같은 entered(입차), exited(출차), parked(주차)이고, 차량 번호(plate), 위치(location), 시각(time) 정보가 함께 와요. 단지에서 기록하는 종류의 이벤트만 전달되는데, 입차만 기록하는 단지도 있어요.  
+*When a resident's or a visitor's car enters or leaves the complex's car park, the "Parking" event entity fires one event per record. The event types follow the official app: entered (입차), exited (출차) and parked (주차), with the plate, location and time. Only what the complex records arrives; some complexes record entries only.*
 
 기록마다 활동(로그북)에도 차량 번호, 위치, 서버 기록 시각이 남아요. 처음 설정하면 공식 앱에 보이는 최근 기록이 모두 채워지고, HA가 꺼져 있던 동안의 기록도 다시 켜면 채워져요. HA는 이벤트 시각을 읽어 온 시각으로 표시하니, 실제 시각은 time 정보를 확인하세요.  
 *Each record also shows in Activity (the logbook) with the plate, location and the server's record time. On first setup, the recent records the official app shows are filled in, and records made while HA was off are filled in when it starts again. HA stamps an event with the moment it was read, so use time for when it actually happened.*
+
+활동 기록에는 이벤트 엔티티의 상태를 나타내는 줄도 함께 남아요. '입차'만 적힌 줄과 HA를 다시 시작하거나 통합을 다시 불러올 때 생기는 '사용할 수 없음' 줄이 대표적이에요. 이 줄들을 숨기려면 `configuration.yaml`의 `recorder:` 아래에 있는 `exclude: entities:`에 `event.bestin_car`를 추가해 주세요. 차량 번호가 적힌 줄은 그대로 남고, 자동화도 이전처럼 정상적으로 작동해요.  
+*Activity also gets the event entity's own state rows: a bare "entered" row, and an "unavailable" row whenever HA restarts or the integration reloads. To hide them, add `event.bestin_car` under `recorder:` > `exclude:` > `entities:` in `configuration.yaml`. The rows with the plate stay, and automations work as before.*
 
 옵션의 **차량 입출차** 항목에서 읽어올 방식을 골라요. 기본값은 정기 조회와 함께 읽는 방식이라 이벤트가 스캔 간격(기본 30분)만큼 늦게 반영될 수 있어요. 차량이 들어올 때 조명을 켜는 자동화처럼 바로 반응해야 한다면 '2분마다'를 고르세요. 기능을 쓰지 않는다면 '끄기'를 고르거나 엔티티를 비활성화하세요. 그러면 서버에 따로 요청을 보내지 않아요.  
 *Pick how it's read under **Car entries** in the options. The default reads with the regular update, so an event can arrive up to one scan interval (30 min by default) late. For automations that must react right away, such as turning on lights when the car arrives, pick every 2 minutes. If you don't use it, pick off or disable the entity, and the server isn't asked at all.*
@@ -128,7 +140,7 @@ HDC는 예전 단지 서버를 하나씩 2.0으로 옮기고 있어요. 예전 �
 ```yaml
 triggers:
   - trigger: state
-    entity_id: event.bestin_car
+    entity_id: event.bestin_parking
 conditions:
   - condition: template
     value_template: >
