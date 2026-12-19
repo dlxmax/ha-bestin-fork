@@ -367,6 +367,12 @@ class BestinClimate(BestinDevice, RestoreEntity, ClimateEntity):
                 "duty_cycle_wallpad_offset",
                 "duty_cycle_sensor_quiet_min",
                 "duty_cycle_control_temp",
+                # 월패드 설정 온도 (펄스가 그대로 실어 보내요), 그리고 그게
+                # 월패드 온도보다 높지 않아 밸브가 안 열리는지.
+                # The wall setpoint pulses carry, and whether it is too low
+                # (not above the wallpad reading) for the valve to open.
+                "duty_cycle_wall_setpoint",
+                "duty_cycle_wall_setpoint_low",
                 # v1.4.16: 객실 센서를 매핑한 방에만 있습니다.
                 # v1.4.16: only on rooms with a mapped room sensor.
                 "temperature_sensor",

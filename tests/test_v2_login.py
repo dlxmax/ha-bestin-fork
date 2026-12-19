@@ -94,6 +94,13 @@ sys.modules["bst"] = pkg
 for _name in ("bst.controller", "bst.until", "bst.hub", "bst.iparkapp",
               "bst.report", "bst.iparkapp_const", "bst.diagnostics"):
     _fake(_name)
+# center.py 가 쓰는 읽기 간격 / Read timings center.py uses.
+for _key, _val in (("THERMOSTAT_POLL_SECONDS", 300), ("THERMOSTAT_IDLE_POLL_SECONDS", 1800),
+                   ("ENERGY_POLL_MINUTE", 10), ("DEFAULT_V2_SCAN_INTERVAL", 60),
+                   ("CONF_FREQUENT_READS", "frequent_reads"),
+                   ("CONF_FREQUENT_MINUTES", "frequent_minutes"),
+                   ("DEFAULT_FREQUENT_MINUTES", 5), ("FREQUENT_MINUTES_RANGE", (5, 60))):
+    setattr(sys.modules["bst.iparkapp_const"], _key, _val)
 
 
 def _load(modname, filename):

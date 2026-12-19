@@ -25,11 +25,15 @@ from homeassistant.helpers.event import async_track_time_change, async_track_tim
 
 from .center import THERMOSTAT_TICK_SECONDS, BestinCenterAPI
 from .const import (
-    DEFAULT_SCAN_INTERVAL, LOGGER, SPEED_STR_HIGH, SPEED_STR_LOW, SPEED_STR_MEDIUM,
+    BRAND_PREFIX, DEFAULT_SCAN_INTERVAL, LOGGER, SPEED_STR_HIGH, SPEED_STR_LOW, SPEED_STR_MEDIUM,
     UNITE3_PLATFORM_MAP, UNITE3_VERSION, V2_ENERGY_KINDS,
 )
 from .daily_stats import daily_electricity
-from .iparkapp_const import ENERGY_POLL_MINUTE
+from .iparkapp_const import (
+    ENERGY_POLL_MINUTE,
+    THERMOSTAT_IDLE_POLL_SECONDS,
+    THERMOSTAT_POLL_SECONDS,
+)
 from .mqtt_ws import MqttWebSocket
 from .unite3_client import (
     CONF_UNITE3,
@@ -137,6 +141,9 @@ class BestinUnite3API(BestinCenterAPI):
         # Multi-room ventilation: the last state fields and the room names.
         self.multivent_fields: list[str] = []
         self.multivent_names: dict[str, str] = {}
+        # (featureName, room) -> the room name the server gives (UNI2003
+        # roomList[].roomName), shown by the app unless the phone renamed it.
+        self.room_names: dict[tuple[str, str], str] = {}
 
     # ------------------------------------------------------------ lifecycle
 
@@ -175,6 +182,17 @@ class BestinUnite3API(BestinCenterAPI):
     async def stop(self) -> None:
         await self.mqtt.stop()
         await super().stop()
+
+    def _thermostat_interval(self, key: str) -> float:
+        """3.0 은 예전 간격 그대로예요: 난방 중 5분, 꺼지면 30분. 묶음 읽기라
+        방마다 요청이 따로 나가지 않아요.
+        3.0 keeps the old spacing, 5 min while heating and 30 min while off;
+        its grouped read doesn't send one request per room."""
+        room = key.rsplit("/", 1)[-1]
+        heating = key not in self.read_ever_ok or self._thermostat_heating(
+            room if room.startswith("room") else None
+        )
+        return THERMOSTAT_POLL_SECONDS if heating else THERMOSTAT_IDLE_POLL_SECONDS
 
     async def _login(self) -> None:
         """UNI0001 then UNI1004, as the Pad app does at start."""
@@ -305,10 +323,15 @@ class BestinUnite3API(BestinCenterAPI):
             return {"result": "fail", "reason": reply_text(r)}
         units = []
         for room in b.get("roomList") or []:
+            room_name = str(room.get("roomName") or "").strip()
             for u in room.get("unitList") or []:
                 if not isinstance(u, dict) or not u.get("unitName"):
                     continue
                 name, state = str(u["unitName"]), str(u.get("unitState") or "")
+                if room_name and not room_name.isdigit():
+                    # Thermostat rooms are units room1..roomN of one reply.
+                    key = name[4:] if feature_name == "thermostat" else str(room_id)
+                    self.room_names[(feature_name, key)] = room_name
                 if feature_name == "ventil" and state == "on":
                     state = "mid"  # the Pad shows a bare "on" as mid (PHC0050)
                 if feature_name == "thermostat" and unit and name != unit:
@@ -466,7 +489,13 @@ class BestinUnite3API(BestinCenterAPI):
         })
 
     def initial_device(self, device_id: str, sub_id: str | None, state: Any):
+        is_new = f"{BRAND_PREFIX}_{device_id}{f'_{sub_id}' if sub_id else ''}" not in self.devices
         device = super().initial_device(device_id, sub_id, state)
+        kind, room = device_id.split("_", 1)
+        room_name = self.room_names.get((kind, room))
+        if is_new and room_name and str(device.info.name).split(" ")[0] == room:
+            # "1 2" becomes "거실 2", the way the app names it.
+            device.info.name = room_name + str(device.info.name)[len(room):]
         if device_id.startswith("multivent_") and sub_id and sub_id.startswith("room"):
             # The room names the app shows (UNI2020 units[].name).
             name = self.multivent_names.get(sub_id[4:])

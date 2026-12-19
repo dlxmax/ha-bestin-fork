@@ -95,6 +95,11 @@ from .notify import async_clear_unavailable, async_notify_unavailable
 from .iparkapp_const import (
     ENERGY_POLL_MINUTE,
     ROOM_PROBE_RANGE,
+    DEFAULT_V2_SCAN_INTERVAL,
+    CONF_FREQUENT_READS,
+    CONF_FREQUENT_MINUTES,
+    DEFAULT_FREQUENT_MINUTES,
+    FREQUENT_MINUTES_RANGE,
     THERMOSTAT_IDLE_POLL_SECONDS,
     THERMOSTAT_POLL_SECONDS,
     room_temp_sensor_key,
@@ -126,6 +131,7 @@ DUTY_CYCLE_KEYS = (
     "duty_cycle_night_setback", "duty_cycle_upkeep", "duty_cycle_wallpad_offset",
     "duty_cycle_sensor_quiet_min", "duty_cycle_control_temp",
     "duty_cycle_trim", "duty_cycle_boost_until",
+    "duty_cycle_wall_setpoint", "duty_cycle_wall_setpoint_low",
 )
 
 # 상태 읽기 사이 간격(초)이에요. 시작할 때 한꺼번에 보내면 단지 서버가
@@ -134,11 +140,58 @@ DUTY_CYCLE_KEYS = (
 # from the complex server.
 READ_GAP_SECONDS = 1.0
 
-# 온도조절기 읽기 차례를 이 간격으로 확인해요. 요청은 차례가 된 방만 보내요
-# (난방 중 5분, 꺼져 있으면 30분, iPark 앱 방식과 같아요).
-# How often to check which thermostat reads are due. Only due rooms are read
-# (5 min while heating, 30 min while off, as on the iPark app route).
+# 온도조절기와 자주 읽는 기기의 차례를 이 간격으로 확인해요. 요청은 차례가
+# 된 것만 보내요.
+# How often to check which thermostat and frequent reads are due. Only due
+# reads go out.
 THERMOSTAT_TICK_SECONDS = 60
+
+# 2.0 은 방마다 30분에 한 번 읽어요 (난방 중이어도요). 듀티 사이클 방은 끈 뒤
+# 확인 읽기를 한 번 더 하고, 그 읽기가 다음 차례를 30분 뒤로 미뤄요. 제어는
+# 방 센서로 해서 월패드 온도 (1도 단위) 를 자주 읽어도 얻는 게 거의 없어요.
+# 2.0 reads each room once every 30 min, heating or not. A duty-cycled room
+# also gets the check read after each off, which pushes its next read 30 min
+# out. Control runs on the room sensors, so reading the wallpad (whole
+# degrees) more often gains almost nothing.
+THERMOSTAT_READ_SECONDS = THERMOSTAT_IDLE_POLL_SECONDS
+
+# 서버가 이 상태로 거절하면 (토큰, 권한, 너무 많은 요청) 모든 읽기와 명령을
+# 멈추고, 다시 거절할 때마다 더 오래 기다려요 (초). 열린 밸브를 닫는 끄기만
+# 기다리는 동안에도 보내요.
+# When the server refuses with one of these (token, permission, too many
+# requests), every read and command stops, and each refusal after the pause
+# waits longer (seconds). Only the off that closes an open valve still goes
+# out meanwhile.
+REFUSAL_STATUSES = frozenset({401, 403, 429})
+REFUSAL_HOLD_SECONDS = (300, 600, 1200, 2400, 3600)
+
+# 진단에 시간당 요청 수를 남기려고 하루치 요청 시각을 둬요.
+# A day of request times, for the calls-per-hour figures in diagnostics.
+CALL_HISTORY_SECONDS = 24 * 3600
+
+# 자주 읽기 옵션에 보여 줄 기기 이름 / Device names for the frequent-read option.
+READ_LABELS = {
+    "livinglight": ("조명", "Lights"),
+    "thermostat": ("난방", "Heating"),
+    "gas": ("가스", "Gas valve"),
+    "doorlock": ("도어락", "Door lock"),
+    "ventil": ("환기", "Ventilation"),
+    "mode": ("외출 모드", "Away mode"),
+    "smartlight": ("스마트 조명", "Smart light"),
+    "aircon": ("에어컨", "Air conditioner"),
+    "sysaircon": ("시스템 에어컨", "System air conditioner"),
+    "curtain": ("커튼", "Curtain"),
+    "blind": ("블라인드", "Blind"),
+}
+
+
+def clamp_frequent_minutes(value: Any) -> int:
+    """자주 읽기 간격 (분) / The frequent-read interval in minutes."""
+    try:
+        minutes = int(float(value))
+    except (TypeError, ValueError):
+        return DEFAULT_FREQUENT_MINUTES
+    return min(max(minutes, FREQUENT_MINUTES_RANGE[0]), FREQUENT_MINUTES_RANGE[1])
 
 
 class ServerReplyError(Exception):
@@ -221,6 +274,33 @@ class CenterAPIv2:
         self._down_since: float | None = None
         self._down_reason = ""
         self._login_refused = ""
+        # 서버가 거절해서 멈춘 동안 (monotonic 끝 시각), 연달아 거절한 수,
+        # 다시 시작할 예약. / The pause after a refusal (monotonic end), the
+        # refusals in a row, and the scheduled resume.
+        self._hold_until = 0.0
+        self._refusals = 0
+        self._hold_unsub: Any = None
+        self._refresh_session_fn: Any = None
+        # 진단용 요청 시각 (POSIX 초), 하루치 / Request times for
+        # diagnostics (POSIX seconds), one day.
+        self.call_times: deque[float] = deque()
+        # 자주 읽을 기기 (읽기 키) 와 간격. 온도조절기 밖의 것은 따로 차례를 둬요.
+        # Devices to read often (read keys) and how often; those that aren't
+        # thermostats keep their own schedule.
+        options = entry.options or {}
+        self.frequent_reads: set[str] = {
+            str(key) for key in (options.get(CONF_FREQUENT_READS) or [])
+        }
+        self.frequent_s: int = 60 * clamp_frequent_minutes(
+            options.get(CONF_FREQUENT_MINUTES, DEFAULT_FREQUENT_MINUTES)
+        )
+        self.frequent_other: list[tuple[str, int, str | None]] = []
+        self.frequent_next: dict[str, float] = {}
+        self.frequent_running = False
+        # 기기 목록에서 나온 (온도조절기 밖의) 읽기 전부, 옵션과 추정에 써요.
+        # Every read from the feature list other than thermostats, for the
+        # option and the estimate.
+        self.other_reads: list[tuple[str, int, str | None]] = []
         # 읽기에 실패하면 다음 조회(기본 30분)까지 기다리지 않고 1분 뒤 한 번
         # 더 읽어요. 실패한 것만, 한 번만 다시 읽어서 서버에 부담이 없어요.
         # 키 → 예약 취소 함수.
@@ -273,7 +353,7 @@ class CenterAPIv2:
             room_night_pulses=room_night_pulses((entry.options or {})),
             boost_minutes=(entry.options or {}).get(CONF_BOOST_MINUTES),
             refresh=self._read_room_now,
-            link_up=lambda: self.server_available,
+            link_up=lambda: self.server_available and not self.holding(),
         )
         # 예전 설정에서 월패드 IP 를 넣었으면 엘리베이터 호출을 켰다는 뜻이에요.
         # An old setup with a wallpad IP opted in to elevator calls.
@@ -369,6 +449,7 @@ class CenterAPIv2:
         )
         if kept:
             path += f"?{kept}"
+        self._count_call()
         self.request_events.append({
             "time": datetime.now().isoformat(timespec="seconds"),
             "method": method,
@@ -389,6 +470,8 @@ class CenterAPIv2:
             except Exception as ex:  # noqa: BLE001
                 body = f"<unreadable: {type(ex).__name__}>"
         self._note_request(params.method, params.url, status=response.status, body=body)
+        if response.status in REFUSAL_STATUSES:
+            self._refused(response.status)
 
     async def _on_request_exception(self, session, ctx, params) -> None:
         self._note_request(
@@ -398,6 +481,9 @@ class CenterAPIv2:
 
     async def _v2_device_status(self, args=None):
         """Update device status for v2 API."""
+        if self.holding():
+            LOGGER.debug("Skipping the device update: paused after a refusal")
+            return
         if isinstance(args, datetime):
             self.last_update_time = datetime.now()
         
@@ -721,7 +807,8 @@ class CenterAPIv2:
 
     async def read_cars_fast(self, _now=None) -> None:
         """2분 타이머 / The 2-minute timer."""
-        await self.fetch_cars()
+        if not self.holding():
+            await self.fetch_cars()
 
     async def fetch_cars(self) -> None:
         """차량 입출차 기록을 읽어요 / Read the car entry records.
@@ -997,6 +1084,8 @@ class CenterAPIv2:
         @callback
         def _retry(_now) -> None:
             self.feature_status_retry.pop(key, None)
+            if self.holding():
+                return  # 멈춘 뒤 다시 받아요 / renewed when the pause ends
             self.hass.async_create_task(self._v2_account_refresh_session())
 
         self.feature_status_retry[key] = async_call_later(self.hass, delay, _retry)
@@ -1106,6 +1195,10 @@ class CenterAPIv2:
             },
             "session_refresh_failures": self.session_refresh_failures,
             "room_sensors": {str(k): v for k, v in self.room_sensors.items()},
+            "calls": self.call_counts(),
+            "refusal_pause_s": max(0, round(self._hold_until - time.monotonic())),
+            "refusals_in_a_row": self._refusals,
+            "frequent_reads": sorted(self.frequent_reads),
             "events": list(self.request_events),
             "devices": len(getattr(self, "devices", {}) or {}),
         }
@@ -1132,10 +1225,16 @@ class CenterAPIv2:
         """Send feature command request.
 
         pulse 는 듀티 사이클이 보내는 켜기/끄기예요. 로그는 debug 로만 남기고
-        바로 다시 읽지 않아요 (듀티 사이클 방은 어차피 5분마다 읽어요).
+        바로 다시 읽지 않아요 (끄기는 제어기가 1분 뒤 한 번 읽어 확인해요).
+        실패하면 예외를 올려서 제어기가 기다렸다 다시 보내요. 서버가 거절해서
+        멈춘 동안에는 끄기만 보내요.
         pulse marks a duty-cycle on/off: logged at debug only and not read
-        back at once (duty-cycled rooms are read every 5 min anyway).
+        back at once (the controller checks an off with one read a minute
+        later). A failure raises, so the controller waits and tries again.
+        While paused after a refusal, only an off goes out.
         """
+        if pulse and self.holding() and not str(value).startswith("off"):
+            raise ServerReplyError("paused after the complex server refused a request")
         data = {"unit": unit, "state": value}
         
         if device_type == "ventil":
@@ -1187,6 +1286,8 @@ class CenterAPIv2:
             resp = await self._put_feature(device_type, room_id, data)
             self._server_answered()
             result_status = self.result_after_request(resp)
+            if result_status == "ok":
+                self._refusal_cleared()
 
             if result_status == "ok" and pulse:
                 LOGGER.debug(f"Duty cycle: {data['unit']}={data['state']}")
@@ -1202,6 +1303,8 @@ class CenterAPIv2:
                         self.thermostat_next.get(key, 0.0),
                         time.monotonic() + THERMOSTAT_POLL_SECONDS,
                     )
+            elif pulse:
+                raise ServerReplyError(f"result {result_status!r}: {resp}")
             else:
                 LOGGER.warning(
                     f"Failed to set {device_type} in room {room_id} to "
@@ -1210,6 +1313,9 @@ class CenterAPIv2:
         except Exception as ex:
             if server_down(ex):
                 self._server_failed(why(ex))
+            if pulse:
+                # 제어기가 남기고 다시 보내요 / The controller logs and retries.
+                raise
             LOGGER.error(
                 f"Error setting {device_type} in room {room_id} to "
                 f"{data['unit']}={data['state']}: {why(ex)}"
@@ -1275,12 +1381,14 @@ class CenterAPIv2:
     ) -> None:
         """실패한 읽기를 1분 뒤 한 번 다시 해요 / Retry a failed read once, a minute later."""
         key = self._read_key(feature_name, room_id, unit)
-        if key in self.feature_status_retry:
+        if key in self.feature_status_retry or self.holding():
             return
 
         @callback
         def _retry(_now) -> None:
             self.feature_status_retry.pop(key, None)
+            if self.holding():
+                return
             self.hass.async_create_task(
                 self._fetch_feature_status(feature_name, room_id, unit, retry=True)
             )
@@ -1378,6 +1486,165 @@ class CenterAPIv2:
         for device in list(self.devices.values()):
             device.update_callbacks()
 
+    # ------------------------------------------------------------ refusals
+
+    def holding(self) -> bool:
+        """서버가 거절해서 멈춘 중인가 / Paused after the server refused us?"""
+        return time.monotonic() < self._hold_until
+
+    @callback
+    def _refused(self, status: int) -> None:
+        """서버가 요청을 거절했어요 / The server refused a request.
+
+        다시 묻지 않고 모두 멈춰요. 멈춘 동안 이미 나간 요청이 또 거절돼도
+        세지 않아요. 끝나면 토큰을 새로 받고 다시 시작해요.
+        Everything stops instead of asking again. Requests already in flight
+        that are refused during the pause don't count. At the end the token
+        is renewed and reads start again.
+        """
+        if self.holding():
+            return
+        wait = REFUSAL_HOLD_SECONDS[min(self._refusals, len(REFUSAL_HOLD_SECONDS) - 1)]
+        self._refusals += 1
+        self._hold_until = time.monotonic() + wait
+        LOGGER.warning(
+            f"The complex server refused a request (HTTP {status}). Pausing "
+            f"every read and command for {wait // 60} min, except closing a "
+            "valve that is open; each refusal in a row waits longer"
+        )
+        if self._hold_unsub is not None:
+            self._hold_unsub()
+        self._hold_unsub = async_call_later(self.hass, wait, self._end_hold)
+
+    @callback
+    def _end_hold(self, _now=None) -> None:
+        self._hold_unsub = None
+        self.hass.async_create_task(self._resume_after_hold())
+
+    async def _resume_after_hold(self) -> None:
+        """멈춘 뒤 토큰부터 새로 받아요 / After a pause, renew the token first.
+
+        다시 거절하면 _refused 가 더 길게 멈춰요.
+        If that is refused too, _refused pauses for longer.
+        """
+        if self._refresh_session_fn is not None:
+            await self._refresh_session_fn()
+        if not self.holding():
+            LOGGER.info("Resuming reads after the server's refusal")
+
+    def _refusal_cleared(self) -> None:
+        """거절 없이 답을 받았어요 / A good reply: the next refusal starts
+        from the shortest pause again."""
+        if self._refusals and not self.holding():
+            self._refusals = 0
+
+    # ------------------------------------------------------------ call counts
+
+    def _count_call(self) -> None:
+        now = datetime.now().timestamp()
+        self.call_times.append(now)
+        cutoff = now - CALL_HISTORY_SECONDS
+        while self.call_times and self.call_times[0] < cutoff:
+            self.call_times.popleft()
+
+    def call_counts(self) -> dict[str, Any]:
+        """진단용 요청 수 / Request counts for diagnostics: the last hour, the
+        last 24 h, and each of the last 24 clock hours (local time)."""
+        now = datetime.now().timestamp()
+        cutoff = now - CALL_HISTORY_SECONDS
+        times = [t for t in self.call_times if t >= cutoff]
+        by_hour: dict[str, int] = {}
+        for t in times:
+            hour = datetime.fromtimestamp(t).strftime("%m-%d %H:00")
+            by_hour[hour] = by_hour.get(hour, 0) + 1
+        return {
+            "last_hour": sum(1 for t in times if t >= now - 3600),
+            "last_24h": len(times),
+            "by_hour": by_hour,
+        }
+
+    # ------------------------------------------------------------ frequent reads
+
+    def _thermostat_interval(self, key: str) -> float:
+        """이 방을 다음에 읽기까지 (초) / Seconds until this room is read again.
+
+        아직 한 번도 안 읽힌 방은 5분 (백오프가 따로 늘려요), 자주 읽기에 고른
+        방은 그 간격, 나머지는 30분이에요.
+        A room never read yet tries again in 5 min (the backoff stretches
+        that), a room picked for frequent reads uses that interval, and every
+        other room 30 min.
+        """
+        if key not in self.read_ever_ok:
+            return THERMOSTAT_POLL_SECONDS
+        if key in self.frequent_reads:
+            return self.frequent_s
+        return THERMOSTAT_READ_SECONDS
+
+    async def read_due_frequent(self, _now=None) -> None:
+        """자주 읽기로 고른 기기 (온도조절기 밖) / The devices picked for
+        frequent reads, other than thermostats."""
+        if self.frequent_running or self.holding() or not self.frequent_other:
+            return
+        self.frequent_running = True
+        try:
+            now = time.monotonic()
+            due = [
+                read for read in self.frequent_other
+                if (key := self._read_key(*read)) not in self.feature_status_retry
+                and now >= self.frequent_next.get(key, 0.0)
+                and self.read_due(key)
+            ]
+            for index, read in enumerate(due):
+                if self.holding():
+                    break
+                if index:
+                    await asyncio.sleep(READ_GAP_SECONDS)
+                await self.fetch_feature_status(*read)
+                self.frequent_next[self._read_key(*read)] = time.monotonic() + self.frequent_s
+        finally:
+            self.frequent_running = False
+
+    def frequent_read_choices(self, korean: bool = False) -> dict[str, str]:
+        """자주 읽기 옵션의 선택지 (읽기 키 -> 이름) / The frequent-read
+        option's choices, read key -> name."""
+        choices: dict[str, str] = {}
+        for name, room_id, unit in [*self.other_reads, *self.thermostat_reads]:
+            label = READ_LABELS.get(name, (name, name))[0 if korean else 1]
+            if unit and unit.startswith("room"):
+                room = unit[4:]
+                label = f"{label} {room}번 방" if korean else f"{label}, room {room}"
+            elif room_id != 1 or sum(1 for r in self.other_reads if r[0] == name) > 1:
+                label = f"{label} {room_id}"
+            choices[self._read_key(name, room_id, unit)] = label
+        return choices
+
+    def estimate_calls_per_hour(self, options: dict[str, Any]) -> int:
+        """이 설정이면 시간당 요청 수 (대략) / About how many requests an hour
+        these options make. Duty-cycled rooms count two pulses an hour, each
+        an on, an off and the check read."""
+        scan = options.get(CONF_SCAN_INTERVAL, DEFAULT_V2_SCAN_INTERVAL) or DEFAULT_V2_SCAN_INTERVAL
+        frequent = {str(k) for k in (options.get(CONF_FREQUENT_READS) or [])}
+        per_hour_frequent = 60 / clamp_frequent_minutes(
+            options.get(CONF_FREQUENT_MINUTES, DEFAULT_FREQUENT_MINUTES)
+        )
+        car_poll = options.get(CONF_CAR_POLL, DEFAULT_CAR_POLL)
+        others = [self._read_key(*r) for r in self.other_reads]
+        rooms = [self._read_key(*r) for r in self.thermostat_reads]
+        calls = 60 / max(float(scan), 1.0) * (
+            sum(1 for k in others if k not in frequent)
+            + (1 if car_poll != CAR_POLL_OFF else 0)
+        )
+        calls += per_hour_frequent * sum(1 for k in [*others, *rooms] if k in frequent)
+        calls += 3600 / THERMOSTAT_READ_SECONDS * sum(1 for k in rooms if k not in frequent)
+        duty_rooms = sum(1 for room in self.duty_cycle.rooms if self.duty_cycle.has_preset(room))
+        calls += duty_rooms * 2 * 3
+        if car_poll == CAR_POLL_FAST:
+            calls += 3600 / CAR_FAST_POLL_SECONDS
+        if self.site_energy:
+            calls += 1
+        calls += 60 / V2_ACCOUNT_REFRESH_MINUTES
+        return round(calls)
+
     async def _get_feature_reply(
         self, feature_name: str, room_id: int, unit: str | None
     ) -> Any:
@@ -1419,6 +1686,8 @@ class CenterAPIv2:
         self._server_answered()
         try:
             result_status = self.result_after_request(resp)
+            if result_status == "ok":
+                self._refusal_cleared()
 
             if result_status == "ok":
                 if key in self.feature_status_failed:
@@ -1551,10 +1820,21 @@ class CenterAPIv2:
             target = thermostat_reads if feature["name"] == "thermostat" else reads
             target.extend((feature["name"], i, None) for i in range(1, quantity))
 
+        # 자주 읽기로 고른 것은 따로 차례를 둬요 (read_due_frequent).
+        # Reads picked for frequent reads keep their own schedule.
+        self.other_reads = list(reads)
+        self.frequent_other = [
+            r for r in reads if self._read_key(*r) in self.frequent_reads
+        ]
         # 백오프 중인 읽기는 건너뛰어요. / Skip backed-off reads.
-        reads = [r for r in reads if self.read_due(self._read_key(*r))]
+        reads = [
+            r for r in reads
+            if self.read_due(key := self._read_key(*r)) and key not in self.frequent_reads
+        ]
         # 한 번에 하나씩, 사이를 두고 읽어요. / One read at a time, spaced out.
         for index, (name, room_id, unit) in enumerate(reads):
+            if self.holding():
+                return
             if index:
                 await asyncio.sleep(READ_GAP_SECONDS)
             await self.fetch_feature_status(name, room_id, unit)
@@ -1595,11 +1875,13 @@ class CenterAPIv2:
     async def read_due_thermostats(self, _now=None) -> None:
         """차례가 된 온도조절기만 읽어요 / Read the thermostats that are due.
 
-        난방 중인 방은 5분, 꺼진 방은 30분마다예요. 아직 한 번도 읽히지 않은
-        방은 5분마다 다시 읽지만 백오프를 따라요.
-        A heating room every 5 min, a room that is off every 30 min. A room
-        that has never answered is tried every 5 min, subject to the backoff.
+        간격은 _thermostat_interval 이 정해요. 서버가 거절해서 멈춘 동안에는
+        읽지 않아요.
+        _thermostat_interval sets the spacing. Nothing is read while paused
+        after a refusal.
         """
+        if self.holding():
+            return
         if self.thermostat_running:
             LOGGER.debug("Thermostat reads still running, skipping")
             return
@@ -1613,17 +1895,13 @@ class CenterAPIv2:
                 and self.read_due(key)
             ]
             for index, read in enumerate(due):
+                if self.holding():
+                    break
                 if index:
                     await asyncio.sleep(READ_GAP_SECONDS)
                 await self.fetch_feature_status(*read)
                 key = self._read_key(*read)
-                # 아직 읽힌 적 없는 방은 5분 뒤 다시 (백오프가 따로 늘려요).
-                # A room not read yet tries again in 5 min (the backoff
-                # stretches that on its own).
-                heating = key not in self.read_ever_ok or self._thermostat_heating(read[2])
-                self.thermostat_next[key] = time.monotonic() + (
-                    THERMOSTAT_POLL_SECONDS if heating else THERMOSTAT_IDLE_POLL_SECONDS
-                )
+                self.thermostat_next[key] = time.monotonic() + self._thermostat_interval(key)
         finally:
             self.thermostat_running = False
 
@@ -1634,7 +1912,7 @@ class CenterAPIv2:
         The complex server posts new values about 7 past (the same time as
         on the iPark app route).
         """
-        if self.site_energy:
+        if self.site_energy and not self.holding():
             await self.fetch_v2_energy()
 
     def _track_room_sensors(self) -> None:
@@ -1763,9 +2041,8 @@ class CenterAPIv2:
     async def _send_room(self, room: int, ctrl: str, pulse: bool = False) -> None:
         """방 하나에 "on/23" 같은 명령 / Send "on/23"-style to one room."""
         if self.version == SMART_HOME_1:
-            # 1.0 은 0.5 도 단위예요. 켜는 온도(월패드 +1)는 그 단위로 맞춰요.
-            # 1.0 takes 0.5 degree steps; the pulse setpoint (wallpad + 1) is
-            # rounded to that.
+            # 1.0 은 0.5 도 단위예요. 보내는 온도는 그 단위로 맞춰요.
+            # 1.0 takes 0.5 degree steps; the setpoint sent is rounded to that.
             verb, _, temp = ctrl.partition("/")
             try:
                 ctrl = f"{verb}/{round(float(temp) * 2) / 2:g}"
@@ -1780,13 +2057,16 @@ class CenterAPIv2:
         )
 
     async def _read_room_now(self, room: int) -> None:
-        """명령 전후에 그 방을 읽어요 / Read a room before and after each
-        command (the controller follows a change just made at the wall and
-        confirms the command took)."""
+        """끈 뒤 확인 읽기 / The check read after an off. On 2.0 it counts as
+        the room's regular read, so the next one is a full interval away."""
         if self.version == SMART_HOME_1:
             await self.fetch_device_status("temper", room)
             return
+        if self.holding():
+            return
         await self.fetch_feature_status("thermostat", 1, f"room{room}")
+        key = self._read_key("thermostat", 1, f"room{room}")
+        self.thermostat_next[key] = time.monotonic() + self._thermostat_interval(key)
 
     async def read_duty_rooms(self, _now=None) -> None:
         """1.0: 프리셋이 걸린 방을 5분마다 읽어요 / 1.0: read the rooms on a
@@ -1865,10 +2145,24 @@ class CenterAPIv2:
         except (IndexError, ValueError):
             return False
         if parts[0] == "off":
-            # 끄면 프리셋은 쉬어요. 켜면 다시 돌아요.
-            # Turning a room off pauses its preset; turning it on resumes it.
-            self.duty_cycle.turn_off(room, target)
-            return False
+            if not self.duty_cycle.has_preset(room):
+                return False
+            if active:
+                # 끄면 프리셋은 쉬어요. 켜면 다시 돌아요. 월패드 설정 온도는
+                # 그대로 실어 보내요 (HA 목표를 쓰면 밸브용 설정 온도가 덮여요).
+                # Turning a room off pauses its preset; turning it on resumes
+                # it. The off carries the wall setpoint unchanged: writing the
+                # HA target would overwrite the setpoint the valve relies on.
+                temp = self.duty_cycle.command_temp(room, target)
+                self.duty_cycle.turn_off(room, target)
+                await self._send_room(room, f"off/{temp:g}")
+            else:
+                # 쉬는 중에는 목표만 기억해요. 월패드는 이미 꺼져 있어요.
+                # While paused, only the target is remembered; the wall unit
+                # is already off.
+                self.duty_cycle.set_setpoint(room, target)
+                self._set_thermostat_fields(room, **{SERVICE_SET_TEMPERATURE: target})
+            return True
         self.duty_cycle.set_setpoint(room, target)
         if active or self.duty_cycle.resume(room, target):
             # 다음 주기 판단에 쓰여요. / The controller applies it on its next tick.
@@ -1975,17 +2269,27 @@ class BestinCenterAPI(CenterAPIv2):
             refresh_minutes = 60
         refresh_session_interval = timedelta(minutes=refresh_minutes)
         device_status_interval = timedelta(
-            minutes=self.entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+            minutes=self.entry.options.get(
+                CONF_SCAN_INTERVAL,
+                DEFAULT_V2_SCAN_INTERVAL if version_suffix == "2" else DEFAULT_SCAN_INTERVAL,
+            )
         )
     
         refresh_session = getattr(self, f"_v{version_suffix}_refresh_session")
         device_status = getattr(self, f"_v{version_suffix}_device_status")
+        self._refresh_session_fn = refresh_session
+
+        async def timed_refresh(now=None) -> None:
+            # 멈춘 동안에는 건너뛰어요. 끝날 때 새로 받아요.
+            # Skipped while paused; the token is renewed when the pause ends.
+            if not self.holding():
+                await refresh_session(now)
     
         await refresh_session()
         self.hass.create_task(device_status())
 
         self.tasks = [
-            async_track_time_interval(self.hass, refresh_session, refresh_session_interval),
+            async_track_time_interval(self.hass, timed_refresh, refresh_session_interval),
             async_track_time_interval(self.hass, device_status, device_status_interval)
         ]
         if version_suffix == "1":
@@ -1999,6 +2303,10 @@ class BestinCenterAPI(CenterAPIv2):
             self.tasks += [
                 async_track_time_interval(
                     self.hass, self.read_due_thermostats,
+                    timedelta(seconds=THERMOSTAT_TICK_SECONDS),
+                ),
+                async_track_time_interval(
+                    self.hass, self.read_due_frequent,
                     timedelta(seconds=THERMOSTAT_TICK_SECONDS),
                 ),
                 async_track_time_change(
@@ -2027,8 +2335,11 @@ class BestinCenterAPI(CenterAPIv2):
         for unsub in self._room_sensor_unsub.values():
             unsub()
         self._room_sensor_unsub = {}
-        # 켜는 구간인 방은 사용자 온도로 돌려놓고 멈춰요 (iPark 앱 방식과 같아요).
-        # Rooms mid-pulse go back to the user's setpoint before stopping.
+        if self._hold_unsub is not None:
+            self._hold_unsub()
+            self._hold_unsub = None
+        # 아무것도 보내지 않고 멈춰요. 펄스 중인 방은 월패드가 맡아요.
+        # Stop without sending anything; a room mid-pulse is left to the wall unit.
         await self.duty_cycle.stop()
         for cancel in self.feature_status_retry.values():
             cancel()

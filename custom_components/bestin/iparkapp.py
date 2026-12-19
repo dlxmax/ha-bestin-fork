@@ -1802,11 +1802,19 @@ class BestinIparkAppAPI:
                         if room_state is not None
                         else 22.0
                     )
-                # OFF 는 프리셋을 쉬게 해요. 켜면 다시 돌아요.
-                # OFF pauses the preset; turning the room on resumes it.
+                # OFF 는 프리셋을 쉬게 해요. 켜면 다시 돌아요. 프리셋이 걸린
+                # 방은 월패드 설정 온도를 그대로 실어 보내요.
+                # OFF pauses the preset; turning the room on resumes it. A room
+                # on a preset carries the wall setpoint unchanged.
+                temp = self.duty_cycle.command_temp(room_id, target)
+                if (
+                    self.duty_cycle.has_preset(room_id)
+                    and not self.duty_cycle.is_active_for(room_id)
+                ):
+                    self.duty_cycle.set_setpoint(room_id, target)
                 self.duty_cycle.turn_off(room_id, target)
                 self._optimistic_temper_state(room_id, **{ATTR_HVAC_MODE: HVACMode.OFF})
-                ok = await self.send_temper_raw_command(room_id, f"off/{target:g}")
+                ok = await self.send_temper_raw_command(room_id, f"off/{temp:g}")
                 self._check_accepted(ok, temper_id, before, "temper")
                 return
 

@@ -62,6 +62,7 @@ def heat(c, *rooms, temp=21.0):
     for r in rooms:
         c.set_preset(r, "duty_cycle")
         c.upsert_current_temp(r, temp)
+        c.wall_report(r, False, 25.0)   # the wall setpoint pulses carry
 
 
 def ons(sent):
@@ -202,12 +203,13 @@ c.set_valve_open_minutes(2, 99)
 check("  ...clamped to the range", c.pulse_for(2), 1800)
 check("  ...other rooms keep the default", c.pulse_for(3), c.pulse_s)
 c.upsert_current_temp(1, 21.0)
+c.wall_report(1, False, 25.0)
 tick(c)
 sent.clear()
 c.set_valve_open_minutes(1, 2.0)
 age(c, 1, 125)
 tick(c)
-check("a shorter time ends a running pulse", sent, [(1, "off/22")])
+check("a shorter time ends a running pulse", sent, [(1, "off/25")])
 
 # --- presets -------------------------------------------------------------
 check("duty-cycle rooms list four presets", dc.PRESET_MODES_DUTY,

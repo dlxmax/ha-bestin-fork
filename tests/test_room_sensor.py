@@ -68,19 +68,21 @@ c.set_sensor_temp(1, 19.0)               # cold room, but no wallpad reading yet
 asyncio.run(c._tick())
 check("no pulse before the wallpad has reported", sent, [])
 
-# --- sensor decides, wallpad sets the forced setpoint -----------------------
+# --- sensor decides; the pulse carries the wall setpoint ---------------------
 c.upsert_current_temp(1, 25.0)           # wallpad reads high
+c.wall_report(1, False, 27.0)            # its setpoint sits above that
 asyncio.run(c._tick())
-check("cold sensor turns the room on, forced above the wallpad",
-      sent, [(1, "on/26")])
+check("cold sensor turns the room on, carrying the wall setpoint",
+      sent, [(1, "on/27")])
 check("  ...full duty from the sensor error", c.rooms[1].target_duty_pct, 100.0)
 
 # Wallpad alone (25) would be above the 22 setpoint and never heat.
 c2, sent2 = make()
 c2.set_preset(1, "duty_cycle")
 c2.upsert_current_temp(1, 25.0)
+c2.wall_report(1, False, 27.0)
 asyncio.run(c2._tick())
-check("same room without a sensor stays off", sent2, [(1, "off/22")])
+check("same room without a sensor stays off", sent2, [(1, "off/27")])
 
 # Decimal sensor gives a proportional duty the whole-degree wallpad can't.
 c3, _ = make()
@@ -190,9 +192,10 @@ async def off_pauses_preset():
     api = _Api()
     api.duty_cycle, _ = make()
     api.duty_cycle.set_preset(2, "duty_cycle")
+    api.duty_cycle.wall_report(2, False, 26.0)
     check("duty cycle drives room 2", api.duty_cycle.is_active_for(2), True)
     await ip.BestinIparkAppAPI.enqueue_command(api, "bestin_temper_2", None, room="off/22")
-    check("OFF sent as off", api.sent, ["off/22"])
+    check("OFF carries the wall setpoint, not the target", api.sent, ["off/26"])
     check("OFF pauses the preset",
           (api.duty_cycle.is_active_for(2), api.duty_cycle.has_preset(2)), (False, True))
     api.sent.clear()

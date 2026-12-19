@@ -107,6 +107,22 @@ THERMOSTAT_POLL_SECONDS = 300
 # wallpad is noticed on the next poll, at most 30 minutes later.
 THERMOSTAT_IDLE_POLL_SECONDS = 1800
 
+# 스마트홈 2.0 의 기본 조회 간격 (분). 요청이 너무 많으면 서버 관리자가
+# 계정을 차단할 수 있어서 30분에서 늘렸어요.
+# Smart Home 2.0's default update interval in minutes, up from 30: too many
+# requests can get an account blocked by the server's administrators.
+DEFAULT_V2_SCAN_INTERVAL = 60
+
+# 2.0 옵션: 자주 읽을 기기 (읽기 키 목록) 와 그 간격 (분). 나머지는 조회
+# 간격대로, 온도조절기는 30분마다 읽어요.
+# 2.0 option: devices to read often (a list of read keys) and how often, in
+# minutes. Everything else follows the update interval; thermostats are read
+# every 30 min.
+CONF_FREQUENT_READS = "frequent_reads"
+CONF_FREQUENT_MINUTES = "frequent_minutes"
+DEFAULT_FREQUENT_MINUTES = 5
+FREQUENT_MINUTES_RANGE = (5, 60)
+
 # 세션 갱신 간격 — Session refresh interval (minutes). Matches v1 cadence.
 DEFAULT_SESSION_REFRESH_MINUTES = 15
 

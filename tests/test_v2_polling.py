@@ -4,9 +4,8 @@
    times in a row drops to once an hour, with one INFO line. A read that has
    worked before is never slowed down. One good read clears the backoff.
 2. Thermostats leave the 30 min pass: every room is read on the first pass,
-   then a heating room every 5 min and a room that is off every 30 min. A
-   command from HA pulls that room's next read to 5 min. A row outside 5-40
-   (not a room) is not read again.
+   then every 30 min, heating or not. A command from HA pulls that room's
+   next read to 5 min. A row outside 5-40 (not a room) is not read again.
 3. Energy is read at 10 past each hour, not on every pass.
 4. Room temperature sensors: a mapped room shows the sensor and keeps the
    wallpad reading as wallpad_temperature; while HA is starting a missing
@@ -309,7 +308,7 @@ async def main():
     ])
     check("the 63 row is not a room", api.thermostat_ignored, {"3"})
     now = clock.t
-    check("heating room due in 5 min", api.thermostat_next["thermostat/1/room1"], now + 300)
+    check("heating room due in 30 min", api.thermostat_next["thermostat/1/room1"], now + 1800)
     check("room that is off due in 30 min", api.thermostat_next["thermostat/1/room2"], now + 1800)
 
     seen.clear()
@@ -318,14 +317,9 @@ async def main():
     check("the 63 row drops out", [r[2] for r in api.thermostat_reads], ["room1", "room2"])
 
     seen.clear()
-    clock.t = now + 299
+    clock.t = now + 1799
     await api.read_due_thermostats()
-    check("nothing due before 5 min", seen, [])
-    clock.t = now + 300
-    await api.read_due_thermostats()
-    check("5 min: only the heating room", seen,
-          ["/v2/api/features/thermostat/1/apply?unit=room1"])
-    seen.clear()
+    check("nothing due before 30 min, not even the heating room", seen, [])
     clock.t = now + 1800
     await api.read_due_thermostats()
     check("30 min: both rooms", seen, [
@@ -417,10 +411,11 @@ async def main():
           ("duty_cycle", 22.0))
     await api.duty_cycle._tick()
     # 22 - 21 = 1 °C 아래, 비례대 2 °C → 50 %, 첫 결정이라 바로 켜요 (21 + 1).
-    # 1 °C below 22 with a 2 °C band → 50 %, first decision: on at 21 + 1.
-    check("the tick sends an on pulse at wallpad + 1", puts, [{"unit": "room2", "state": "on/22"}])
-    check("a pulse is read back to confirm it", seen,
-          ["/v2/api/features/thermostat/1/apply", "/v2/api/features/thermostat/1/apply?unit=room2"])
+    # 1 °C below 22 with a 2 °C band → 50 %, first decision: on, carrying the
+    # wall setpoint (23, from the HA command above) unchanged.
+    check("the tick sends on with the wall setpoint unchanged", puts,
+          [{"unit": "room2", "state": "on/23"}])
+    check("an on is not read back", seen, ["/v2/api/features/thermostat/1/apply"])
     # 기본 펄스 3분, 50 % → 휴지는 최소 15분. Default 3 min pulse, 50 % → 15 min rest floor.
     check("the duty cycle shows as attributes",
           (room2()["duty_cycle_phase"], room2()["duty_cycle_pct"],
@@ -428,8 +423,9 @@ async def main():
           ("on", 50.0, 180, 900))
     check("a duty-cycled room counts as heating", api._thermostat_heating("room2"), True)
     check("the pulse logs at debug only",
-          len(cap.of(logging.INFO, "room2=on/22")), 0)
-    server["rooms"]["room2"] = "on/22/21"
+          (len(cap.of(logging.INFO, "Duty cycle: room2=on/23")),
+           len(cap.of(logging.DEBUG, "Duty cycle: room2=on/23"))), (0, 1))
+    server["rooms"]["room2"] = "on/23/21"
     await api.fetch_feature_status("thermostat", 1, "room2")
     check("a read shows the user's setpoint, not the pulse",
           (room2()["set_temperature"], room2()["preset_mode"]), (22.0, "duty_cycle"))
@@ -439,7 +435,8 @@ async def main():
           (puts, room2()["set_temperature"], api.duty_cycle.get_room(2).user_setpoint),
           ([], 24.0, 24.0))
     await api.enqueue_command("bestin_thermostat_2", None, room="off/24")
-    check("turning off is sent", puts, [{"unit": "room2", "state": "off/24"}])
+    check("turning off carries the wall setpoint, not the target", puts,
+          [{"unit": "room2", "state": "off/23"}])
     check("and pauses the preset", (api.duty_cycle.is_active_for(2), room2()["preset_mode"]),
           (False, "duty_cycle"))
     check("its attributes go", "duty_cycle_phase" in room2(), False)
@@ -447,12 +444,19 @@ async def main():
     await api.enqueue_command("bestin_thermostat_2", None, room="on/23/21")
     check("turning on resumes it without a passthrough command",
           (puts, api.duty_cycle.is_active_for(2), room2()["set_temperature"]), ([], True, 23.0))
-    # 쉬는 중 벽에서 켜고 25도로: 목표가 돼요. On at the wall at 25 during a rest.
+    # 쉬는 중 벽에서 켜고 25도로: 다시 돌고, 25 는 월패드 설정 온도로만 남아요.
+    # On at the wall at 25 while paused: it resumes, and 25 stays only the
+    # wall setpoint; the HA target is unchanged.
     api.duty_cycle.turn_off(2, 23.0)
+    # 끄기가 먹은 걸 읽은 뒤에 벽에서 켜요 / The off is read back first, then
+    # someone turns the room on at the wall.
+    server["rooms"]["room2"] = "off/23/21"
+    await api.fetch_feature_status("thermostat", 1, "room2")
     server["rooms"]["room2"] = "on/25/21"
     await api.fetch_feature_status("thermostat", 1, "room2")
-    check("a change at the wall becomes the target",
-          (api.duty_cycle.is_active_for(2), room2()["set_temperature"]), (True, 25.0))
+    check("on at the wall resumes; a new wall setpoint isn't the target",
+          (api.duty_cycle.is_active_for(2), room2()["set_temperature"],
+           room2()["duty_cycle_wall_setpoint"]), (True, 23.0, 25.0))
     puts.clear()
     await api.enqueue_command("bestin_thermostat_2", None, preset_mode="none")
     check("'none' turns on at 22", puts, [{"unit": "room2", "state": "on/22"}])
@@ -522,8 +526,7 @@ async def main():
     LOGGER.removeHandler(cap)
     puts.clear()
     await api.stop()
-    check("stopping hands a pulsing room back at the user's setpoint",
-          puts, [{"unit": "room2", "state": "on/23"}])
+    check("stopping sends nothing (a pulsing room is left to the wall unit)", puts, [])
     await runner.cleanup()
 
 

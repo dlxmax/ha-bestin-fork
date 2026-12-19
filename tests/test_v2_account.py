@@ -119,7 +119,10 @@ _fake(
     UNDEFINED=UNDEFINED,
     Schema=lambda d: d,
     Required=lambda key, default=UNDEFINED: ("required", key, default),
-    Optional=lambda key, default=UNDEFINED, description=None: ("optional", key, default),
+    # 목록 기본값 (여러 개 고르기) 은 튜플로 / A list default (multi-select) as a tuple.
+    Optional=lambda key, default=UNDEFINED, description=None: (
+        "optional", key, tuple(default) if isinstance(default, list) else default
+    ),
 )
 for _name in (
     "xmltodict",
@@ -164,7 +167,10 @@ for _name in ("bst.controller", "bst.until", "bst.hub", "bst.iparkapp",
     _fake(_name)
 # center.py 가 쓰는 읽기 간격 / Read timings center.py uses.
 for _key, _val in (("THERMOSTAT_POLL_SECONDS", 300), ("THERMOSTAT_IDLE_POLL_SECONDS", 1800),
-                   ("ENERGY_POLL_MINUTE", 10)):
+                   ("ENERGY_POLL_MINUTE", 10), ("DEFAULT_V2_SCAN_INTERVAL", 60),
+                   ("CONF_FREQUENT_READS", "frequent_reads"),
+                   ("CONF_FREQUENT_MINUTES", "frequent_minutes"),
+                   ("DEFAULT_FREQUENT_MINUTES", 5), ("FREQUENT_MINUTES_RANGE", (5, 60))):
     setattr(sys.modules["bst.iparkapp_const"], _key, _val)
 
 

@@ -88,6 +88,11 @@ from .iparkapp_const import (
     CONF_IPARKAPP_SITE,
     CONF_IPARKAPP_USERNAME,
     DEFAULT_POLL_INTERVAL,
+    DEFAULT_V2_SCAN_INTERVAL,
+    CONF_FREQUENT_READS,
+    CONF_FREQUENT_MINUTES,
+    DEFAULT_FREQUENT_MINUTES,
+    FREQUENT_MINUTES_RANGE,
     LOGIN_DATA_PATH,
     LOGIN_LANDING_PATH,
     USER_AGENT,
@@ -1172,7 +1177,10 @@ class OptionsFlowHandler(OptionsFlow):
         fields = {
             vol.Required(
                 CONF_SCAN_INTERVAL,
-                default=self.entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+                default=self.entry.options.get(
+                    CONF_SCAN_INTERVAL,
+                    DEFAULT_V2_SCAN_INTERVAL if self._is_v2() else DEFAULT_SCAN_INTERVAL,
+                )
             ): cv.positive_int,
         }
         if self._is_v2():
@@ -1188,9 +1196,63 @@ class OptionsFlowHandler(OptionsFlow):
                     "mode": "dropdown",
                 }
             })
+            self._add_frequent_fields(fields)
         # 1.0 과 2.0 도 듀티 사이클을 해요 / 1.0 and 2.0 duty cycle too.
         self._add_pulse_order_field(fields)
         return vol.Schema(fields)
+
+    def _api(self) -> Any:
+        """불러온 항목의 API, 없으면 None / The loaded entry's API, or None."""
+        hass = getattr(self, "hass", None)
+        hub = hass.data.get(DOMAIN, {}).get(self.entry.entry_id) if hass else None
+        return getattr(hub, "api", None)
+
+    def _add_frequent_fields(self, fields: dict[Any, Any]) -> None:
+        """자주 읽을 기기와 간격 / Devices to read often, and how often.
+
+        선택지는 불러온 항목이 읽는 것들이에요. 이미 고른 것은 지금 목록에
+        없어도 남겨요.
+        The choices are what the loaded entry reads; a saved pick stays even
+        when the current list doesn't have it.
+        """
+        api = self._api()
+        hass = getattr(self, "hass", None)
+        korean = bool(hass) and (hass.config.language or "").startswith("ko")
+        choices = (
+            api.frequent_read_choices(korean) if hasattr(api, "frequent_read_choices") else {}
+        )
+        saved = [str(k) for k in (self.entry.options.get(CONF_FREQUENT_READS) or [])]
+        for key in saved:
+            choices.setdefault(key, key)
+        fields[vol.Optional(CONF_FREQUENT_READS, default=saved)] = selector({
+            "select": {
+                "options": [{"value": k, "label": v} for k, v in choices.items()],
+                "multiple": True,
+                "mode": "dropdown",
+            }
+        })
+        fields[vol.Required(
+            CONF_FREQUENT_MINUTES,
+            default=self.entry.options.get(CONF_FREQUENT_MINUTES, DEFAULT_FREQUENT_MINUTES),
+        )] = selector({
+            "number": {
+                "min": FREQUENT_MINUTES_RANGE[0],
+                "max": FREQUENT_MINUTES_RANGE[1],
+                "step": 1,
+                "unit_of_measurement": "min",
+                "mode": "box",
+            }
+        })
+
+    def _call_placeholders(self) -> dict[str, str]:
+        """설정 화면에 보일 요청 수 / Request counts for the settings form."""
+        api = self._api()
+        if not hasattr(api, "estimate_calls_per_hour"):
+            return {"calls_per_hour": "?", "calls_last_hour": "?"}
+        return {
+            "calls_per_hour": str(api.estimate_calls_per_hour(dict(self.entry.options))),
+            "calls_last_hour": str(api.call_counts()["last_hour"]),
+        }
 
     def _is_v2(self) -> bool:
         """스마트홈 2.0 (클라우드) 항목 / A Smart Home 2.0 cloud entry."""
@@ -1242,7 +1304,10 @@ class OptionsFlowHandler(OptionsFlow):
             step_id="settings",
             data_schema=self.get_data_schema(),
             errors=errors,
-            description_placeholders={"duty_cycle_guide_url": DUTY_CYCLE_GUIDE_URL},
+            description_placeholders={
+                "duty_cycle_guide_url": DUTY_CYCLE_GUIDE_URL,
+                **self._call_placeholders(),
+            },
         )
 
     def _diagnostics_link(self) -> str:

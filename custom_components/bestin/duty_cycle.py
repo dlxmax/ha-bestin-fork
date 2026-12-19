@@ -166,12 +166,13 @@ def preset_setpoint(preset: str) -> float | None:
         return LEGACY_PRESETS[preset][1]
     return None
 
-# 켜는 펄스는 월패드 온도 + 1 도로 보내요. 그만큼이면 밸브가 열리고, 벽에
-# 보이는 숫자도 실제 방 온도와 비슷해서 사람이 그 숫자에서 조절해도 돼요.
-# An on-pulse is sent at the wallpad's reading + 1. That opens the valve, and
-# the number on the wall stays close to the real room temperature, so someone
-# adjusting it from there sets a sensible value.
-PULSE_OFFSET_C = 1.0
+# 펄스는 켜기/끄기만 보내요. 온도는 월패드에 이미 있는 설정 온도를 그대로
+# 실어 보내서 바뀌지 않아요. 밸브는 그 설정 온도가 월패드 온도보다 높아야
+# 열려요. HA 가 펄스 중에 멈추면 월패드가 그 설정 온도까지 데워요.
+# Pulses send only on and off. The temperature in the command is the
+# setpoint already on the wall unit, so it never changes. The valve opens only
+# while that setpoint is above the wallpad's own reading; if HA stops
+# mid-pulse, the wall unit heats up to that setpoint.
 
 
 # 프리셋 목표는 0.5 도 단위로 골라요. 반올림은 월패드가 해요.
@@ -183,22 +184,31 @@ TARGET_STEP_C = 0.5
 # means someone is home.
 WALL_ENDS_PRESET = frozenset({PRESET_AWAY, PRESET_FROST})
 
-# 보낸 명령은 바로 다시 읽어서 확인해요. 서버는 적용하지 않고도 ok 라고
-# 하니까요. 안 먹었으면 다시 보내요.
-# Each command is read back to confirm it: the server says ok even when it
-# does not apply one. If it did not take, it is sent again.
-VERIFY_DELAY_S = 2
-VERIFY_TRIES = 3
+# 끄는 명령은 이만큼 뒤에 방을 한 번 읽어 확인해요 (서버는 적용하지 않고도
+# ok 라고 해요). 켜는 명령은 읽지 않아요: 빠진 펄스는 다음 펄스가 메워요.
+# An off is checked with one read this long after it (the server says ok
+# even when it doesn't apply a command). An on is not read back: a missed
+# pulse is made up by the next one.
+CHECK_DELAY_S = 60
 
-# 확인하지 못한 명령은 이만큼 동안 월패드가 예전 상태를 보여도 벽 조작으로
-# 보지 않고, 그 뒤에는 다시 보내요.
-# For a command that could not be confirmed, a report still showing the state
-# from before it is not taken as a change at the wall for this long; after
-# that the command is sent again.
-STALE_WINDOW_S = 6 * 60
+# 안 먹은 명령은 이만큼만 다시 보내요. 서버가 쓰기를 무시하는 동안 요청이
+# 불어나지 않게요.
+# A command that did not take is sent again only this many times, so calls
+# don't multiply while the server ignores writes.
+RESEND_LIMIT = 1
 
-# 명령 전후에 방을 읽는 데 기다리는 시간.
-# How long to wait for a read before or after a command.
+# 보낸 지 이만큼 안 된 명령은 읽기가 예전 상태를 보여도 아직 안 먹은 걸로
+# 보지 않아요.
+# A read this soon after a command that still shows the old state isn't
+# taken as the command failing yet.
+CHECK_MIN_S = 30
+
+# 보내기에 실패하면 이만큼씩 늘려 가며 기다렸다 다시 보내요 (초).
+# After a failed send, wait this long before trying again, growing each time
+# (seconds).
+SEND_RETRY_S = (60, 120, 300)
+
+# 확인 읽기를 기다리는 시간 / How long to wait for the check read.
 REFRESH_TIMEOUT_S = 20
 
 # 기본 밸브 열림 시간 (분). 배관 물이 한 번 바뀌는 시간 정도예요.
@@ -427,13 +437,6 @@ def clamp_boost_minutes(value: Any) -> float:
         return BOOST_DEFAULT_MIN
     return min(max(minutes, BOOST_MIN_RANGE[0]), BOOST_MIN_RANGE[1])
 
-# 종료 시 월패드 원복에 허용하는 총 시간 — Total budget for handing rooms back
-# to the wallpad on shutdown. HA 는 EVENT_HOMEASSISTANT_STOP 핸들러를 무한정
-# 기다려주지 않으므로, 서버가 응답하지 않아도 종료가 막히지 않게 합니다.
-# HA does not wait indefinitely for EVENT_HOMEASSISTANT_STOP handlers, so cap
-# this: an unresponsive server must not block shutdown.
-RELEASE_TIMEOUT_S = 10
-
 
 # ---------------------------------------------------------------------------
 # 객실별 상태 — Per-room state
@@ -446,11 +449,11 @@ class RoomDutyCycleState:
     room: int
     preset: str = PRESET_NONE
     user_setpoint: float = 22.0
-    # 월패드가 보고한 온도. 아직 폴링 전이면 None. ON 펄스의 setpoint 는
-    # 반드시 이 값을 기준으로 계산합니다 (월패드는 자기 센서로 판단하므로).
-    # The wallpad's own reading, None until the first poll. ON pulses must be
-    # computed from this value, because the wallpad decides with its own
-    # sensor.
+    # 월패드가 보고한 온도. 아직 폴링 전이면 None. 밸브는 월패드 설정 온도가
+    # 이 값보다 높아야 열려요 (월패드는 자기 센서로 판단해요).
+    # The wallpad's own reading, None until the first poll. The valve opens
+    # only while the wall setpoint is above it, because the wallpad decides
+    # with its own sensor.
     current_temp: float | None = None
     # 기기 페이지에서 고른 방 센서의 마지막 값과 그 보고 시각. 센서가
     # unavailable 이 돼도 마지막 값은 남겨요. 센서가 없으면 None.
@@ -470,17 +473,27 @@ class RoomDutyCycleState:
     # 꺼서 쉬는 중인 프리셋. 켜면 다시 돌아요.
     # A preset paused by turning the room off; turning it on resumes it.
     paused: bool = False
-    # 마지막으로 보낸 (켜짐, 온도), 보낸 시각, 그 직전 월패드 상태, 마지막 읽기.
-    # 벽에서 바꾼 것을 알아차리는 데 써요.
-    # The last (on, temperature) sent, when, the wallpad's state just before
-    # it, and the latest report: used to notice changes made at the wall.
+    # 마지막으로 보낸 (켜짐, 온도), 보낸 시각, 마지막 읽기. 벽에서 바꾼 것을
+    # 알아차리는 데 써요.
+    # The last (on, temperature) sent, when, and the latest report: used to
+    # notice changes made at the wall.
     sent: tuple[bool, float] | None = None
     sent_at: datetime | None = None
-    before_send: tuple[bool, float] | None = None
     last_report: tuple[bool, float] | None = None
-    # 보낸 명령이 안 먹었어요: 다음 tick 에 다시 보내요.
-    # The last command did not take: send it again on the next tick.
+    # 보낸 명령이 안 먹었어요: 다음 tick 에 다시 보내요. 이 명령을 다시 보낸 수.
+    # The last command did not take: send it again on the next tick. How many
+    # times this command has been sent again.
     resend: bool = False
+    resends: int = 0
+    # 끈 뒤 확인 읽기를 할 시각 / When to read the room to check an off.
+    check_at: datetime | None = None
+    # 보내기에 실패한 횟수와 다시 보낼 수 있는 시각.
+    # Failed sends in a row, and when sending may be tried again.
+    send_fails: int = 0
+    retry_at: datetime | None = None
+    # 월패드 설정 온도가 너무 낮다고 이미 알렸나.
+    # Already warned that the wall setpoint is too low to open the valve.
+    wall_low: bool = False
     # 다시 읽어서 월패드가 보낸 명령대로인 걸 봤어요. 그 뒤로 다르면 사람이에요.
     # A read showed the wallpad matching the last command; any difference
     # after that is a person.
@@ -514,6 +527,12 @@ class RoomDutyCycleState:
         quiet, see SENSOR_HOLD_S.
         """
         return self.temp_at(datetime.now())
+
+    @property
+    def wall_setpoint(self) -> float | None:
+        """월패드에 있는 설정 온도, 아직 못 읽었으면 None / The setpoint on
+        the wall unit, None until the first read. Pulses carry it unchanged."""
+        return self.last_report[1] if self.last_report is not None else None
 
     def wall_mean(self, now: datetime) -> float | None:
         """월패드 30분 시간 가중 평균 / The wallpad's time-weighted 30 min mean.
@@ -668,8 +687,14 @@ class DutyCycleController:
         room_night_pulses: dict[int, Any] | None = None,
         boost_minutes: Any = None,
         link_up: Callable[[], bool] | None = None,
+        acked: bool = False,
     ) -> None:
         self._send = send_command
+        # RS-485: 보낸 명령은 ACK 로 확인돼요 (큐가 다시 보내요). 그래서 다른
+        # 켜짐이 읽히면 다시 보내지 않고 늘 사람으로 봐요.
+        # RS-485: a sent command is confirmed by its ACK (the queue resends),
+        # so a different on/off read later is always a person, never resent.
+        self._acked = acked
         # 서버가 안 받아 주는 동안은 틱을 건너뛰어요 (명령이 다 실패해요).
         # Ticks are skipped while the server is down; every command would fail.
         self._link_up = link_up
@@ -697,10 +722,10 @@ class DutyCycleController:
         # 지금 이어서 펄스할 방들, 아직 차례가 안 온 순서대로.
         # The rooms still waiting their turn in the current chain.
         self._chain: list[int] = []
-        # 펄스를 시작하거나 끝내기 전에 방을 읽어요 (벽에서 막 바꾼 것을
-        # 덮어쓰지 않게).
-        # Reads a room just before a pulse starts or ends, so a change made
-        # at the wall moments earlier is not overwritten.
+        # 끈 뒤 CHECK_DELAY_S 에 방을 한 번 읽어 끄기가 먹었는지 봐요. 그 밖에는
+        # 명령 앞뒤로 읽지 않아요 (서버 요청을 줄이려고요).
+        # Reads a room once, CHECK_DELAY_S after an off, to see that it took.
+        # There are no other reads around commands, to keep server calls down.
         self._refresh = refresh
         self.pulse_s: int = self._pulse_seconds(pulse_min)
         # 방마다 밸브 열림 시간 (기기 페이지에서 정해 옵션에 저장). 없는 방은
@@ -733,8 +758,16 @@ class DutyCycleController:
         )
 
     async def stop(self) -> None:
-        """틱 루프 정지 후 월패드에 제어권 반환 — Stop the tick loop, then hand
-        every duty-cycled room back to the wallpad's own thermostat logic."""
+        """틱 루프 정지 / Stop the tick loop.
+
+        아무것도 보내지 않아요. 펄스 중이던 방은 월패드가 자기 설정 온도까지
+        데우고, HA 가 다시 시작하면 그 펄스를 이어서 닫아요. 끄기를 보내면 HA 가
+        돌아오지 않을 때 방이 계속 식어요.
+        Nothing is sent. A room mid-pulse is heated by the wall unit up to its
+        own setpoint, and when HA starts again it carries on and closes that
+        pulse. Sending off instead would leave the room cold if HA never came
+        back.
+        """
         self._stop_event.set()
         self._wake.set()
         if self._task is not None:
@@ -743,67 +776,16 @@ class DutyCycleController:
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 pass
             self._task = None
-        await self.release()
-
-    async def release(self) -> None:
-        """월패드에 제어권을 돌려줍니다 — Return control to the wallpad.
-
-        ON 펄스 중에는 월패드의 setpoint 가 현재온도+1 °C 로 올려져 있습니다.
-        그 상태로 컨트롤러가 멈추면 (HA 종료 / 재시작 / 통합 언로드) 월패드는
-        아무도 내려주지 않는 과열 setpoint 를 계속 물고 있게 됩니다. HA 가
-        영영 돌아오지 않을 수도 있으므로 (호스트 장애, SD 카드 사망), 멈추기
-        전에 사용자의 실제 setpoint 를 송신해 월패드 자체 로직으로 정상
-        복귀시킵니다. OFF 가 아니라 ON 을 보내는 것이 핵심입니다 — 한겨울에
-        난방을 꺼버리는 것보다 덜 정교하게라도 계속 데우는 편이 안전합니다.
-
-        During an ON pulse the wallpad's setpoint sits at current+1 °C. If the
-        controller stops there (HA shutdown, restart, integration unload) the
-        wallpad keeps that inflated setpoint with nobody left to walk it back.
-        HA might never return — dead host, dead SD card — so before stopping we
-        push the user's real setpoint and let the wallpad's onboard thermostat
-        take over. Sending ON rather than OFF is deliberate: falling back to
-        unsmoothed heating at the right temperature is far safer in a Korean
-        winter than leaving the floor cold.
-        """
-        targets = [
-            st
-            for st in self.rooms.values()
-            if self._driving(st)
-            and st.last_sent_phase is True
-        ]
-        if not targets:
-            return
-
-        async def _release_one(st: RoomDutyCycleState) -> None:
-            try:
-                await self._send(st.room, f"on/{st.user_setpoint:g}")
-            except Exception as ex:  # noqa: BLE001
-                LOGGER.warning(
-                    "듀티 사이클 원복 실패 — failed to hand room %s back to the "
-                    "wallpad (it may stay at an elevated setpoint): %s",
-                    st.room, ex,
-                )
-                return
-            # 위상 미상 — phase is now unknown; a restart re-asserts on tick 1.
-            st.last_sent_phase = None
-
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(*(_release_one(st) for st in targets)),
-                timeout=RELEASE_TIMEOUT_S,
-            )
-        except asyncio.TimeoutError:
-            LOGGER.warning(
-                "듀티 사이클 원복 시간 초과 (%ds) — timed out handing rooms back "
-                "to the wallpad; some may stay at an elevated setpoint",
-                RELEASE_TIMEOUT_S,
-            )
-            return
-        LOGGER.info(
-            "듀티 사이클 원복 완료 — handed %d room(s) back to the wallpad at "
-            "their true setpoints",
-            len(targets),
+        pulsing = sorted(
+            st.room for st in self.rooms.values()
+            if self._driving(st) and st.last_sent_phase is True
         )
+        if pulsing:
+            LOGGER.info(
+                "듀티 사이클 정지: 펄스 중인 방 %s 은 월패드 설정 온도까지 데워요 / "
+                "duty cycle stopped; room(s) %s mid-pulse heat up to the wall "
+                "setpoint until HA is back", pulsing, pulsing,
+            )
 
     # ----- public API -------------------------------------------------------
 
@@ -864,22 +846,44 @@ class DutyCycleController:
         )
         return PRESET_PROFILES[preset]
 
+    def command_temp(self, room: int, setpoint: float) -> float:
+        """이 방에 켜기/끄기와 함께 보낼 온도 / The temperature to send with an
+        on or off for this room.
+
+        프리셋이 걸린 방 (쉬는 중 포함) 은 월패드에 있는 설정 온도를 그대로
+        보내서 바꾸지 않아요. HA 목표 온도는 방 센서로 맞추는 값이라 월패드에
+        쓰지 않아요. 아직 못 읽었거나 프리셋이 없으면 받은 온도예요.
+        A room on a preset (paused too) gets the setpoint already on the wall
+        unit, so it is left alone: the HA target is matched on the room sensor
+        and is never written to the wall. Until the first read, or without a
+        preset, it is the given setpoint.
+        """
+        st = self.rooms.get(self._norm_room(room))
+        if (
+            st is not None and PRESET_PROFILES[st.preset].active
+            and st.wall_setpoint is not None
+        ):
+            return st.wall_setpoint
+        return setpoint
+
     def turn_off(self, room: int, setpoint: float) -> None:
         """방을 끄면 프리셋은 쉬어요 / Turning a room off pauses its preset.
 
         프리셋은 기억해 두고, 켜면 다시 돌아요. 끄는 명령은 호출한 쪽이
-        ``off/<setpoint>`` 로 보내요.
+        ``off/<command_temp>`` 로 보내요.
         The preset is remembered and resumes when the room is turned on. The
-        caller sends the ``off/<setpoint>`` command itself.
+        caller sends ``off/<command_temp>`` itself.
         """
         room = self._norm_room(room)
         st = self._get_or_create(room)
         if not PRESET_PROFILES[st.preset].active or st.paused:
             return
+        temp = self.command_temp(room, setpoint)
         st.paused = True
         st.boost_until = None
         st.last_sent_phase = None
-        self._mark_sent(st, False, setpoint)
+        st.check_at = None
+        self._mark_sent(st, False, temp)
         if self._on_state_change is not None:
             self._on_state_change(room, st)
         LOGGER.info("듀티 사이클 객실 %s: 꺼서 쉬어요 / paused (%s)", room, st.preset)
@@ -911,32 +915,35 @@ class DutyCycleController:
         """폴링한 월패드 상태로 벽 조작을 알아차려요 / Notice changes made
         at the wall from a polled wallpad state.
 
-        프리셋이 걸린 방에서 월패드가 마지막으로 보낸 명령과 다르면 누군가
-        벽에서 바꾼 거예요:
-          - 온도를 바꾸면 그 온도가 목표가 돼요. away / vacation / frost 는
-            사람이 왔다는 뜻이라 프리셋이 끝나고 월패드가 맡아요.
-          - 쉬는 중에 켜면 바로 판단해요 (추우면 펄스, 아니면 다시 꺼요).
-          - 펄스 중에 끄면 프리셋이 쉬어요. frost 는 동파 방지라 펄스만 끝내요.
-          - 펄스 중에 온도를 낮춰 이미 따뜻하면 펄스를 바로 끝내요.
-        보낸 명령은 바로 다시 읽어 확인해요. 확인한 뒤로 다르면 사람이 바꾼
-        거예요. 확인하지 못한 명령은 월패드가 명령 직전 상태를 보여도 6분 동안은
-        무시하고, 그 뒤에는 다시 보내요.
+        펄스는 켜기/끄기만 바꾸고 월패드 설정 온도는 그대로 실어 보내요. 그래서
+        설정 온도가 바뀌었으면 늘 사람이에요:
+          - away / frost 는 사람이 왔다는 뜻이라 프리셋이 끝나고 월패드가 맡아요.
+          - 다른 프리셋에서는 다음 펄스부터 그 온도를 실어 보내요. HA 목표는
+            그대로예요 (방 센서로 맞추는 값이에요).
+        켜짐이 마지막 명령과 다르면:
+          - 확인 전의 끄기면 안 먹은 거라 RESEND_LIMIT 번까지 다시 보내요.
+          - 확인 전의 켜기면 펄스가 끝난 걸로 쳐요 (켜기는 다시 읽지 않아서
+            안 먹은 건지 벽에서 끈 건지 알 수 없어요).
+          - 확인된 뒤면 사람이에요. 쉬는 중에 켜면 바로 판단하고, 펄스 중에
+            끄면 프리셋이 쉬어요 (frost 는 펄스만 끝내요).
+          - RS-485 는 ACK 로 이미 확인돼서 CHECK_MIN_S 뒤에는 늘 사람이에요.
 
-        In a room on a preset, a report that differs from the last command
-        means someone changed the wall unit:
-          - A new temperature becomes the target. On away, vacation and
-            frost it means someone is home: the preset ends and the wallpad
-            takes over.
-          - On during a rest or pause decides at once (a pulse if cold,
-            otherwise off again).
-          - Off during a pulse pauses the preset. Frost guards against
-            freezing, so it only ends the pulse.
-          - A lower temperature mid-pulse that the room already meets ends
-            the pulse now.
-        Each command is read back to confirm it; once confirmed, any
-        difference is a person. For a command that could not be confirmed, a
-        report still showing the state from before it is ignored for 6 min;
-        after that the command is sent again.
+        Pulses change only on and off and carry the wall setpoint unchanged,
+        so a different setpoint is always a person:
+          - On away and frost it means someone is home: the preset ends and
+            the wall unit takes over.
+          - On other presets the next pulses carry the new setpoint. The HA
+            target stays (it is matched on the room sensor).
+        When on/off differs from the last command:
+          - An unconfirmed off did not take: it is sent again, up to
+            RESEND_LIMIT times.
+          - An unconfirmed on counts as the pulse ending (ons aren't read
+            back, so a failed on and an off at the wall look the same).
+          - After the command was confirmed it is a person. On during a rest
+            or pause decides at once; off during a pulse pauses the preset
+            (frost only ends the pulse).
+          - On RS-485 the ACK already confirmed it, so after CHECK_MIN_S it
+            is always a person.
         """
         room = self._norm_room(room)
         st = self._get_or_create(room)
@@ -961,85 +968,111 @@ class DutyCycleController:
                     st.last_sent_phase = None
                     self._wake.set()
             return
-        if self._same(report, sent):
-            # 월패드가 반올림한 값을 기준으로 삼아요. 21.5 를 보내고 벽이 22 를
-            # 보이면, 그 뒤 벽에서 21 로 내린 것도 1도 차이로 알아차려요.
-            # Compare later reads against the value the wallpad settled on: 21.5
-            # sent and 22 shown, a later change to 21 at the wall is a full degree.
+        new_temp = abs(report[1] - sent[1]) >= 1
+        if report[0] == sent[0]:
             st.sent = report
             st.confirmed = True
+            st.resends = 0
+            if new_temp:
+                self._wall_setpoint_changed(st, sent[1], report[1])
             return
         now = datetime.now()
-        if (
-            not st.confirmed
-            and st.before_send is not None
-            and self._same(report, st.before_send)
-        ):
+        if not st.confirmed:
             if (
                 st.sent_at is not None
-                and (now - st.sent_at).total_seconds() < STALE_WINDOW_S
+                and (now - st.sent_at).total_seconds() < CHECK_MIN_S
             ):
                 return
-            # 6분이 지나도 명령 전 그대로예요. 서버가 ok 라고 하고도 안 바꾼
-            # 거라 벽 조작으로 보지 않고 다시 보내요.
-            # Still the state from before our command after 6 min: the
-            # server said ok without applying it. Not a change at the wall;
-            # send the command again.
+        if not st.confirmed and not self._acked:
+            if sent[0]:
+                # 켜기가 안 보여요: 안 먹었거나 벽에서 껐어요. 켜기는 다시
+                # 보내지 않고 펄스가 끝난 걸로 쳐요. 빠진 열은 다음 펄스가 메워요.
+                # The on doesn't show: it didn't take, or someone turned the
+                # room off at the wall. Ons aren't sent again; the pulse
+                # counts as over and the next one makes up the heat.
+                LOGGER.info(
+                    "듀티 사이클 객실 %s: 켜기가 안 보여서 펄스를 끝내요 / the on "
+                    "doesn't show, ending the pulse", room,
+                )
+                st.sent = report
+                st.confirmed = True
+                if st.last_sent_phase is True:
+                    st.last_sent_phase = False
+                    st.phase_started_at = now
+                return
+            if st.resends >= RESEND_LIMIT:
+                if st.resends == RESEND_LIMIT:
+                    st.resends += 1  # 한 번만 알려요 / warn once
+                    LOGGER.warning(
+                        "듀티 사이클 객실 %s: 다시 보내도 끄기가 안 먹었어요. 다음 "
+                        "명령까지 기다려요 / the off still didn't take after "
+                        "sending it again; leaving it to the next command", room,
+                    )
+                return
+            # 서버가 ok 라고 하고도 끄지 않았어요. 벽 조작이 아니에요.
+            # The server said ok without applying the off; not a change at
+            # the wall.
             LOGGER.warning(
-                "듀티 사이클 객실 %s: 명령이 안 먹어서 다시 보내요 / command "
-                "not applied, sending again: %s/%g (wallpad shows %s/%g)",
-                room, "on" if sent[0] else "off", sent[1],
-                "on" if report[0] else "off", report[1],
+                "듀티 사이클 객실 %s: 끄기가 안 먹어서 다시 보내요 / the off "
+                "didn't take, sending it again", room,
             )
             st.resend = True
             self._wake.set()
             return
         LOGGER.info(
-            "듀티 사이클 객실 %s: 벽에서 바꿈 / changed at the wall: %s/%g -> %s/%g",
-            room, "on" if sent[0] else "off", sent[1],
-            "on" if report[0] else "off", report[1],
+            "듀티 사이클 객실 %s: 벽에서 바꿈 / changed at the wall: %s -> %s",
+            room, "on" if sent[0] else "off", "on" if report[0] else "off",
         )
         st.sent = report
         st.confirmed = True
-        st.before_send = None
-        new_temp = abs(report[1] - sent[1]) >= 1
+        st.check_at = None
         if new_temp and st.preset in WALL_ENDS_PRESET:
-            st.preset = PRESET_NONE
-            st.paused = False
-            st.last_sent_phase = None
-            st.sent = None
+            self._end_at_wall(st)
             return
-        if new_temp:
-            st.user_setpoint = report[1]
-        if report[0] and not sent[0]:
+        if report[0]:
             st.paused = False
             st.last_sent_phase = None
-        elif not report[0] and sent[0]:
-            if st.preset == PRESET_FROST:
-                st.last_sent_phase = False
-                st.phase_started_at = now
-            else:
-                st.paused = True
-                st.last_sent_phase = None
-        elif (
-            new_temp and st.last_sent_phase is True and not st.paused
-            and st.control_temp is not None
-            and st.control_temp >= self.target_for(st)
-        ):
-            st.phase_started_at = now - timedelta(seconds=self.pulse_for(room))
+        elif st.preset == PRESET_FROST:
+            st.last_sent_phase = False
+            st.phase_started_at = now
+        else:
+            st.paused = True
+            st.last_sent_phase = None
         self._wake.set()
 
-    @staticmethod
-    def _same(a: tuple[bool, float], b: tuple[bool, float]) -> bool:
-        """같은 상태인가 / The same state? Under 1 degree apart counts as the
-        same: the 2.0 route rounds what it sends and the iPark web app floors
-        what it reads."""
-        return a[0] == b[0] and abs(a[1] - b[1]) < 1
+    def _wall_setpoint_changed(
+        self, st: RoomDutyCycleState, was: float, now_c: float
+    ) -> None:
+        """벽에서 설정 온도를 바꿨어요 / The setpoint was changed at the wall."""
+        if st.preset in WALL_ENDS_PRESET:
+            LOGGER.info(
+                "듀티 사이클 객실 %s: 벽에서 온도를 바꿔서 %s 가 끝나요 / the "
+                "setpoint changed at the wall (%g -> %g), ending %s",
+                st.room, st.preset, was, now_c, st.preset,
+            )
+            self._end_at_wall(st)
+            return
+        LOGGER.info(
+            "듀티 사이클 객실 %s: 월패드 설정 온도 %g -> %g. 펄스가 이 온도를 "
+            "실어 보내요 / wall setpoint %g -> %g; pulses carry it from now on "
+            "(the HA target is unchanged)",
+            st.room, was, now_c, was, now_c,
+        )
+        st.wall_low = False
+
+    def _end_at_wall(self, st: RoomDutyCycleState) -> None:
+        """사람이 와서 프리셋이 끝나요 / Someone is home: the preset ends and
+        the wall unit runs the room. The read that saw it writes the state."""
+        st.preset = PRESET_NONE
+        st.paused = False
+        st.last_sent_phase = None
+        st.sent = None
+        st.check_at = None
 
     def _mark_sent(self, st: RoomDutyCycleState, on: bool, temp: float) -> None:
         st.resend = False
+        st.resends = 0
         st.confirmed = False
-        st.before_send = st.last_report
         st.sent = (on, float(temp))
         st.sent_at = datetime.now()
 
@@ -1511,6 +1544,10 @@ class DutyCycleController:
             out["duty_cycle_night_setback"] = True
         if self.upkeep_only(st.room):
             out["duty_cycle_upkeep"] = True
+        if st.wall_setpoint is not None:
+            out["duty_cycle_wall_setpoint"] = st.wall_setpoint
+        if st.wall_low:
+            out["duty_cycle_wall_setpoint_low"] = True
         if round(st.trim_c, 2):
             out["duty_cycle_trim"] = round(st.trim_c, 2)
         if self.boosting(st):
@@ -1592,9 +1629,12 @@ class DutyCycleController:
                 pass
 
     async def _tick(self) -> None:
-        if self._link_up is not None and not self._link_up():
-            return
         now = datetime.now()
+        if self._link_up is not None and not self._link_up():
+            # 서버가 안 받아 주는 동안은 열린 밸브를 닫는 것만 해요.
+            # While the server refuses us, only close valves that are open.
+            await self._close_overdue(now)
+            return
         setback = self.setback.active(now)
         if setback != self._setback_was:
             # 시작과 끝에 목표 속성을 바로 바꿔 보여 줘요.
@@ -1609,6 +1649,8 @@ class DutyCycleController:
                     if st.preset == PRESET_DUTY_CYCLE:
                         self._on_state_change(st.room, st)
         for state in list(self.rooms.values()):
+            if state.check_at is not None and now >= state.check_at:
+                await self._check(state)
             if state.resend:
                 await self._resend(state)
             if state.boost_until is not None and not self.boosting(state, now):
@@ -1623,13 +1665,11 @@ class DutyCycleController:
             profile = PRESET_PROFILES[state.preset]
             self._note_estimate(state, now)
             self._update_trim(state, now)
-            if state.current_temp is None:
-                # 아직 월패드 온도가 없습니다. ON 펄스의 setpoint 를 계산할 수
-                # 없으므로 (예전에는 0+5 = "on/5" 를 보내 난방이 되지 않았음)
-                # 첫 폴링까지 기다립니다.
-                # No wallpad reading yet, so an ON pulse can't be computed
-                # (this used to send 0+5 = "on/5", which never heats). Wait
-                # for the first poll.
+            if state.current_temp is None or state.wall_setpoint is None:
+                # 아직 월패드를 못 읽었어요. 명령에 실을 설정 온도를 모르니
+                # 첫 읽기까지 기다려요.
+                # The wall unit hasn't been read yet, so the setpoint to carry
+                # is unknown; wait for the first read.
                 continue
             duty = self._compute_duty(state, profile)
             state.target_duty_pct = duty
@@ -1640,31 +1680,10 @@ class DutyCycleController:
                 and state.room in self.pulse_order
             ):
                 continue  # 순서대로 이어서 / the chain decides when it opens
-            if (
-                want is not None
-                and state.last_sent_phase is not None
-                and want != state.last_sent_phase
-                and self._refresh
-            ):
-                # 켜거나 끄기 전에 방을 읽어요. 벽에서 막 바꿨으면 그걸
-                # 따르고, 켤 때는 방금 읽은 월패드 온도에 1도를 더해요.
-                # Read the room before opening or closing; follow a change
-                # just made at the wall, and open at the fresh wallpad
-                # reading + 1.
-                try:
-                    await asyncio.wait_for(
-                        self._refresh(state.room), timeout=REFRESH_TIMEOUT_S
-                    )
-                except Exception as ex:  # noqa: BLE001
-                    LOGGER.debug("room %s read before command failed: %s", state.room, ex)
-                if not self._driving(state):
-                    continue
-                profile = PRESET_PROFILES[state.preset]
-                duty = self._compute_duty(state, profile)
-                state.target_duty_pct = duty
-                want = self._decide_phase(state, profile, duty, now)
             if want is None or want == state.last_sent_phase:
                 continue
+            if state.retry_at is not None and now < state.retry_at:
+                continue  # 보내기 실패 뒤 기다리는 중 / backing off a failed send
             await self._apply(state, want, now)
         if self.pulse_order:
             await self._advance_chain()
@@ -1675,6 +1694,7 @@ class DutyCycleController:
             st.room in self.pulse_order
             and self._driving(st)
             and st.current_temp is not None
+            and st.wall_setpoint is not None
         )
 
     def _rested(self, st: RoomDutyCycleState, now: datetime, share: float) -> bool:
@@ -1710,15 +1730,8 @@ class DutyCycleController:
             st = self.rooms.get(self._chain.pop(0))
             if st is None or not self._in_chain(st) or st.last_sent_phase is not False:
                 continue
-            if self._refresh:
-                try:
-                    await asyncio.wait_for(
-                        self._refresh(st.room), timeout=REFRESH_TIMEOUT_S
-                    )
-                except Exception as ex:  # noqa: BLE001
-                    LOGGER.debug("room %s read before command failed: %s", st.room, ex)
-                if not self._in_chain(st) or st.last_sent_phase is not False:
-                    continue
+            if st.retry_at is not None and now < st.retry_at:
+                continue
             profile = PRESET_PROFILES[st.preset]
             st.target_duty_pct = self._compute_duty(st, profile)
             if self.rest_s(profile, st.target_duty_pct, st.room) is None:
@@ -1824,38 +1837,69 @@ class DutyCycleController:
 
     async def _resend(self, state: RoomDutyCycleState) -> None:
         """안 먹은 명령을 그대로 다시 보내요 / Send a command that did not
-        take again, unchanged; the phase timing stays as it was."""
+        take again, unchanged; the phase timing stays as it was. An off is
+        checked again with one more read."""
         state.resend = False
         if state.sent is None or not PRESET_PROFILES[state.preset].active:
             return
         on, temp = state.sent
+        state.resends += 1
         try:
             await self._send(state.room, f"{'on' if on else 'off'}/{temp:g}")
         except Exception as ex:  # noqa: BLE001
             LOGGER.warning("duty-cycle resend failed for room %s: %s", state.room, ex)
             return
         state.sent_at = datetime.now()
+        if not on and self._refresh is not None:
+            state.check_at = state.sent_at + timedelta(seconds=CHECK_DELAY_S)
+
+    async def _check(self, state: RoomDutyCycleState) -> None:
+        """끈 뒤 한 번 읽어요 / The one read after an off. wall_report sees
+        what it shows and sends the off again if it did not take."""
+        state.check_at = None
+        if self._refresh is None:
+            return
+        try:
+            await asyncio.wait_for(self._refresh(state.room), timeout=REFRESH_TIMEOUT_S)
+        except Exception as ex:  # noqa: BLE001
+            LOGGER.debug("room %s check read failed: %s", state.room, ex)
+
+    async def _close_overdue(self, now: datetime) -> None:
+        """서버가 안 받아 줄 때: 펄스가 끝난 방만 닫아요 / While the server
+        refuses us, close only the rooms whose pulse is over; everything else
+        waits. Failed tries back off up to SEND_RETRY_S[-1]."""
+        for state in list(self.rooms.values()):
+            if not self._driving(state) or state.last_sent_phase is not True:
+                continue
+            if (now - state.phase_started_at).total_seconds() < self.pulse_for(state.room):
+                continue
+            if state.retry_at is not None and now < state.retry_at:
+                continue
+            await self._apply(state, False, now)
 
     async def _apply(
         self, state: RoomDutyCycleState, should_be_on: bool, now: datetime
     ) -> None:
-        """월패드에 명령 전송 — Issue the on/off pulse via the injected callback.
+        """월패드에 켜기/끄기 전송 / Send the on or off.
 
-        On-pulse: setpoint elevated to the *wallpad's* current+1°C so its
-        onboard threshold actually calls for heat. This uses the wallpad
-        reading even when a room sensor drives the decision, because the
-        wallpad compares the setpoint against its own sensor. Off-pulse: send the user's true
-        setpoint so any external observer sees a sensible value at rest.
+        온도는 월패드에 있는 설정 온도를 그대로 실어서 바꾸지 않아요. 밸브는 그
+        온도가 월패드 온도보다 높아야 열려서, 아니면 한 번 알려요. 끄면
+        CHECK_DELAY_S 뒤에 한 번 읽어 확인해요.
+        The command carries the setpoint already on the wall unit, so it never
+        changes. The valve opens only while that setpoint is above the
+        wallpad's reading, so a warning goes out once when it isn't. An off is
+        checked with one read CHECK_DELAY_S later.
         """
-        forced = (
-            state.current_temp + PULSE_OFFSET_C if should_be_on
-            else state.user_setpoint
-        )
+        temp = state.wall_setpoint
+        if temp is None:
+            return
         verb = "on" if should_be_on else "off"
-        ctrl = f"{verb}/{forced:g}"
+        ctrl = f"{verb}/{temp:g}"
+        if should_be_on:
+            self._note_wall_low(state, temp)
         LOGGER.debug(
             "듀티 사이클 객실 %s → %s (preset=%s, duty=%.1f%%, pulse=%ds, "
-            "wallpad=%s, sensor=%s, setpoint=%.1f, sent=%s)",
+            "wallpad=%s, sensor=%s, target=%.1f, sent=%s)",
             state.room, "ON" if should_be_on else "OFF", state.preset,
             state.target_duty_pct, self.pulse_for(state.room), state.current_temp,
             state.sensor_temp, state.user_setpoint, ctrl,
@@ -1863,53 +1907,43 @@ class DutyCycleController:
         try:
             await self._send(state.room, ctrl)
         except Exception as ex:  # noqa: BLE001
-            LOGGER.warning(
-                "duty-cycle apply failed for room %s: %s", state.room, ex
+            wait = SEND_RETRY_S[min(state.send_fails, len(SEND_RETRY_S) - 1)]
+            state.send_fails += 1
+            state.retry_at = now + timedelta(seconds=wait)
+            (LOGGER.warning if state.send_fails == 1 else LOGGER.debug)(
+                "duty-cycle %s failed for room %s, trying again in %d s: %s",
+                verb, state.room, wait, ex,
             )
             return
+        if state.send_fails:
+            LOGGER.info("duty-cycle commands for room %s go through again", state.room)
+        state.send_fails = 0
+        state.retry_at = None
         state.last_sent_phase = should_be_on
         state.phase_started_at = now
         if should_be_on:
             state.pulse_at = now
-        self._mark_sent(state, should_be_on, forced)
+        self._mark_sent(state, should_be_on, temp)
+        state.check_at = (
+            now + timedelta(seconds=CHECK_DELAY_S)
+            if not should_be_on and self._refresh is not None else None
+        )
         if self._on_state_change is not None:
             self._on_state_change(state.room, state)
-        await self._verify(state, ctrl)
 
-    async def _verify(self, state: RoomDutyCycleState, ctrl: str) -> None:
-        """명령을 다시 읽어 확인하고, 안 먹었으면 다시 보내요 / Read the
-        room back to confirm the command; send it again if it did not take.
-
-        읽는 동안 벽에서 바꾼 게 보이면 wall_report 가 따라요.
-        A change made at the wall that shows up in the read is followed by
-        wall_report.
-        """
-        if self._refresh is None:
-            return
-        for attempt in range(VERIFY_TRIES):
-            await asyncio.sleep(VERIFY_DELAY_S)
-            try:
-                await asyncio.wait_for(
-                    self._refresh(state.room), timeout=REFRESH_TIMEOUT_S
-                )
-            except Exception as ex:  # noqa: BLE001
-                LOGGER.debug("room %s read after command failed: %s", state.room, ex)
-                return
-            if state.confirmed:
-                return
-            if attempt == VERIFY_TRIES - 1:
-                break
+    @staticmethod
+    def _note_wall_low(state: RoomDutyCycleState, temp: float) -> None:
+        """월패드 설정 온도가 월패드 온도보다 높지 않으면 한 번 알려요 / Warn
+        once when the wall setpoint isn't above the wallpad's reading: the
+        valve won't open on that pulse."""
+        low = state.current_temp is not None and temp <= state.current_temp
+        if low and not state.wall_low:
             LOGGER.warning(
-                "듀티 사이클 객실 %s: 명령이 안 먹어서 다시 보내요 / command not "
-                "applied, sending again: %s", state.room, ctrl,
+                "듀티 사이클 객실 %s: 월패드 설정 온도 %g 가 월패드 온도 %g 보다 "
+                "높지 않아서 밸브가 안 열릴 거예요. 벽에서 설정 온도를 올려 주세요 / "
+                "room %s: the wall setpoint %g isn't above the wallpad's reading "
+                "%g, so the valve won't open. Raise the setpoint on the wall unit",
+                state.room, temp, state.current_temp,
+                state.room, temp, state.current_temp,
             )
-            try:
-                await self._send(state.room, ctrl)
-            except Exception as ex:  # noqa: BLE001
-                LOGGER.warning("duty-cycle resend failed for room %s: %s", state.room, ex)
-                return
-            state.sent_at = datetime.now()
-        LOGGER.warning(
-            "듀티 사이클 객실 %s: %d번 보냈지만 월패드가 그대로예요 / still not "
-            "applied after %d tries: %s", state.room, VERIFY_TRIES, VERIFY_TRIES, ctrl,
-        )
+        state.wall_low = low

@@ -96,6 +96,12 @@ pkg.__path__ = [REPO]
 sys.modules["bst"] = pkg
 for _name in ("bst.const", "bst.controller", "bst.iparkapp", "bst.iparkapp_const", "bst.until"):
     _fake(_name)
+# center.py 가 쓰는 2.0 읽기 설정 / 2.0 read settings center.py uses.
+for _key, _val in (("DEFAULT_V2_SCAN_INTERVAL", 60), ("CONF_FREQUENT_READS", "frequent_reads"),
+                   ("CONF_FREQUENT_MINUTES", "frequent_minutes"),
+                   ("DEFAULT_FREQUENT_MINUTES", 5), ("FREQUENT_MINUTES_RANGE", (5, 60)),
+                   ("THERMOSTAT_POLL_SECONDS", 300), ("THERMOSTAT_IDLE_POLL_SECONDS", 1800)):
+    setattr(sys.modules["bst.iparkapp_const"], _key, _val)
 sys.modules["bst.const"].LOGGER = logging.getLogger("test")
 
 

@@ -747,6 +747,13 @@ async def main():
     # --- 7. a real 3.0 home's replies ---------------------------------------
     server["real"] = True
     server["token"] = "T1"
+    # The probe masked the room names ("가가", "가가9", "9"); these stand in.
+    REAL_STATUS["smartlight/1"][0]["roomName"] = "거실"
+    REAL_STATUS["electric/2"][0]["roomName"] = "침실1"
+    REAL_STATUS["hybridcooktop/1"][0]["roomName"] = "9"
+    REAL_STATUS["ventil/1"][0]["roomName"] = ""
+    for i, room in enumerate(REAL_STATUS["thermostat/1"]):
+        room["roomName"] = ["거실", "침실1", "", "침실3", "침실4"][i]
     real = unite3.BestinUnite3API(Hass(), Entry(), {}, "hub", lambda signal, device: None)
     real.client.server = base
     await real._login()
@@ -779,6 +786,23 @@ async def main():
           {"power": False, "mode": "cool", "fan": "중", "target": 20.0, "current": 23.0})
     check("real: away mode normal", rstate("bestin_mode_1"), False)
     check("real: cooktop", rstate("bestin_hybridcooktop_1"), True)
+
+    def rname(device_id):
+        d = real.devices.get(device_id)
+        return d.info.name if d else "missing"
+
+    check("real names: light units take the room name",
+          (rname("bestin_smartlight_1_1"), rname("bestin_smartlight_1_2")), ("거실 1", "거실 2"))
+    check("real names: unnamed room keeps its number", rname("bestin_smartlight_2_1"), "2 1")
+    check("real names: outlet and its standby cut",
+          (rname("bestin_electric_2_1"), rname("bestin_electric_2_standbycut_1")),
+          ("침실1 1", "침실1 standbycut 1"))
+    check("real names: thermostat rooms",
+          [rname(f"bestin_thermostat_{i}") for i in range(1, 6)],
+          ["거실", "침실1", "3", "침실3", "침실4"])
+    check("real names: a bare number is not a name", rname("bestin_hybridcooktop_1"), "1")
+    check("real names: not renamed twice", (real.set_device("thermostat", 1, None, rstate("bestin_thermostat_1")),
+                                            rname("bestin_thermostat_1"))[1], "거실")
 
     # The probe's MQTT messages, as they arrived.
     for payload in ("smartlight_4_1_on/9/7", "thermostat_1_3_on/26.5/27.8/off/off",

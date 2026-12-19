@@ -108,8 +108,9 @@ c.set_night_setback(pulses_per_hour=8)
 check("pulses clamped", c.setback.pulses_per_hour, 4.0)
 check("start kept", c.setback.start, time(0))
 
-# Half-degree target: the wallpad rounds 21.5 to 22. Once that read confirms
-# the command, a later 1 degree change at the wall (to 21) is a person.
+# Half-degree setpoint: the wallpad rounds 21.5 to 22. Once that read confirms
+# the command, a later 1 degree change at the wall (to 21) is a person; it
+# becomes the wall setpoint pulses carry, and the HA target stays.
 h = dc.DutyCycleController(send_command=_send)
 h.set_preset(2, "duty_cycle")
 h.set_setpoint(2, 21.5)
@@ -119,7 +120,8 @@ h.wall_report(2, False, 22.0)
 check("rounded read confirms", r2.confirmed, True)
 check("reference is the wallpad value", r2.sent, (False, 22.0))
 h.wall_report(2, False, 21.0)
-check("wall 22 -> 21 seen as a change", r2.user_setpoint, 21.0)
+check("wall 22 -> 21 is the new wall setpoint, not the target",
+      (r2.user_setpoint, r2.wall_setpoint, r2.sent), (21.5, 21.0, (False, 21.0)))
 check("half step offered", dc.TARGET_STEP_C, 0.5)
 
 if failures:

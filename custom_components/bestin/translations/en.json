@@ -173,11 +173,15 @@
                     "packet_viewer": "Packet Viewer",
                     "scan_interval": "Scan Interval (minutes)",
                     "car_poll": "Car entries",
-                    "duty_pulse_order": "Pulse order (rooms, smallest floor coil first)"
+                    "duty_pulse_order": "Pulse order (rooms, smallest floor coil first)",
+                    "frequent_reads": "Devices to read often",
+                    "frequent_minutes": "Frequent read interval (minutes)"
                 },
                 "data_description": {
                     "car_poll": "Fires an event with the plate when a car enters or leaves the complex's car park. Pick every 2 minutes if an automation uses it; with the regular update, events can arrive up to one scan interval late.",
-                    "duty_pulse_order": "Room numbers separated by commas, for example 5,3,4,2,1. The listed rooms never pulse together. When one has finished its rest, every listed room at least halfway through its rest pulses with it, one after another in this order, so every pulse after the first opens onto a manifold full of hot water. Put the room with the smallest floor coil first and the biggest last. Leave empty to let each room run on its own."
+                    "duty_pulse_order": "Room numbers separated by commas, for example 5,3,4,2,1. The listed rooms never pulse together. When one has finished its rest, every listed room at least halfway through its rest pulses with it, one after another in this order, so every pulse after the first opens onto a manifold full of hot water. Put the room with the smallest floor coil first and the biggest last. Leave empty to let each room run on its own.",
+                    "frequent_reads": "Everything else is read once per scan interval, and thermostats every 30 minutes. Each device picked here adds one request per interval, and too many requests can get an account blocked by the server's administrators. With the saved settings: about {calls_per_hour} requests an hour; the last hour: {calls_last_hour}.",
+                    "frequent_minutes": "How often the devices above are read. At 5 minutes, each device adds 12 requests an hour."
                 }
             },
             "report": {

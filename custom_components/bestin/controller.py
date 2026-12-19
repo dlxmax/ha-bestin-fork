@@ -63,15 +63,15 @@ DUTY_CYCLE_KEYS = (
     "duty_cycle_night_setback", "duty_cycle_upkeep", "duty_cycle_wallpad_offset",
     "duty_cycle_sensor_quiet_min", "duty_cycle_control_temp",
     "duty_cycle_trim", "duty_cycle_boost_until",
+    "duty_cycle_wall_setpoint", "duty_cycle_wall_setpoint_low",
 )
 # 온도조절기 상태는 1초쯤마다 와요. 제어기에는 바뀔 때와 이만큼마다만 넘겨요.
 # Thermostat status arrives about every second; the controller gets it when
 # it changes and otherwise this often.
 DUTY_FEED_S = 30
-# 명령이 끝나기를 기다리는 시간, 그 뒤 새 상태를 기다리는 시간 (초).
-# How long to wait for queued commands to finish, then for a fresh status.
+# 듀티 펄스가 큐에서 ACK 를 기다리는 시간 (초).
+# How long a duty pulse waits for its queued packets to be ACKed (seconds).
 DUTY_QUEUE_WAIT_S = 15
-DUTY_SETTLE_S = 1.5
 
 ENERGY_BYTE_RANGE = {
     "electric": (slice(8, 12), slice(8, 12)),
@@ -200,7 +200,11 @@ class BestinController:
             slab_upkeep=slab_upkeep_from_options(options),
             room_night_pulses=room_night_pulses(options),
             boost_minutes=options.get(CONF_BOOST_MINUTES),
-            refresh=self._read_room_now,
+            # 펄스는 다른 명령처럼 큐가 ACK 가 올 때까지 다시 보내요. 제어기는
+            # 따로 읽어 확인하거나 다시 보내지 않아요.
+            # Pulses are resent by the queue until ACKed, like every other
+            # command; the controller does no read-back or resends of its own.
+            acked=True,
         )
 
     async def start(self):
@@ -460,10 +464,16 @@ class BestinController:
         await self._put_task(device_type, room_id, pos_id, sub_type, value)
 
     async def _put_task(
-        self, device_type: str, room_id: int, pos_id: int, sub_type: str | None, value: Any
+        self, device_type: str, room_id: int, pos_id: int, sub_type: str | None, value: Any,
+        done: asyncio.Future | None = None,
     ) -> None:
-        """명령 하나를 큐에 넣어요 / Queue one command."""
+        """명령 하나를 큐에 넣어요 / Queue one command.
+
+        done 이 있으면 ACK 에 True, 다 시도해도 없으면 False 가 들어가요.
+        With `done`, it gets True on the ACK and False when the tries run out.
+        """
         queue_task = {
+            "done": done,
             "send_retry": 1,
             "timestamp": self.timestamp,
             "device_type": device_type,
@@ -506,7 +516,9 @@ class BestinController:
             temp = min(temp, float(high))
         return temp
 
-    async def _send_room(self, room: int, on: bool, setpoint: float) -> None:
+    async def _send_room(
+        self, room: int, on: bool, setpoint: float, wait: bool = False
+    ) -> None:
         """켜짐과 온도를 맞춰요 / Bring a room to on/off at a setpoint.
 
         RS-485 는 온도와 켜기/끄기가 따로인 패킷이에요. 다른 것만 보내고,
@@ -524,33 +536,37 @@ class BestinController:
         # With a command for this room already queued, the last read can't be
         # trusted, so everything goes out.
         known = last is not None and not self._thermostat_pending(room)
+        waits: list[asyncio.Future] = []
         for sub_type, value in tasks:
             if known:
                 if sub_type == "mode" and last[0] == on:
                     continue
                 if sub_type != "mode" and last[1] == setpoint:
                     continue
-            await self._put_task("thermostat", room, 0, sub_type, value)
+            done = asyncio.get_running_loop().create_future() if wait else None
+            if done is not None:
+                waits.append(done)
+            await self._put_task("thermostat", room, 0, sub_type, value, done)
+        if not waits:
+            return
+        try:
+            results = await asyncio.wait_for(asyncio.gather(*waits), DUTY_QUEUE_WAIT_S)
+        except asyncio.TimeoutError as ex:
+            raise RuntimeError(f"room {room}: no ACK within {DUTY_QUEUE_WAIT_S} s") from ex
+        if not all(results):
+            raise RuntimeError(f"room {room}: no ACK after every try")
 
     async def _send_duty_pulse(self, room: int, ctrl: str) -> None:
         """제어기가 보내는 "on/23" 같은 명령 / A "on/23"-style command from
-        the controller."""
-        verb, _, temp = ctrl.partition("/")
-        await self._send_room(room, verb == "on", float(temp))
+        the controller.
 
-    async def _read_room_now(self, room: int) -> None:
-        """명령 전후에 그 방을 읽어요 / Read a room before and after a command.
-
-        RS-485 는 상태가 늘 들어와요. 이 방 명령이 다 나가기를 기다리고, 새
-        상태가 올 때까지 조금 더 기다린 뒤 그 상태를 제어기에 넘겨요.
-        Status streams in on RS-485: wait for this room's commands to go out,
-        a moment more for a fresh status, then hand that to the controller.
+        다른 명령처럼 큐가 ACK 가 올 때까지 다시 보내요. ACK 가 끝내 안 오면
+        예외가 나서 제어기가 조금 뒤에 다시 보내요.
+        The queue resends it until ACKed, as for every other command. With no
+        ACK at all it raises, and the controller tries again a little later.
         """
-        deadline = time.monotonic() + DUTY_QUEUE_WAIT_S
-        while self._thermostat_pending(room) and time.monotonic() < deadline:
-            await asyncio.sleep(0.2)
-        await asyncio.sleep(DUTY_SETTLE_S)
-        self._feed_duty(room, force=True)
+        verb, _, temp = ctrl.partition("/")
+        await self._send_room(room, verb == "on", float(temp), wait=True)
 
     def _feed_duty(self, room: int, force: bool = False) -> None:
         """마지막 읽기를 제어기에 넘겨요 / Hand the last read to the controller.
@@ -674,8 +690,11 @@ class BestinController:
             if not kwargs["mode"]:
                 # 끄면 프리셋은 쉬어요. 켜면 다시 돌아요.
                 # Turning a room off pauses its preset; turning it on resumes it.
+                # 월패드 설정 온도는 그대로 실어 보내요 / The off carries the
+                # wall setpoint unchanged.
+                temp = self.duty_cycle.command_temp(room, target)
                 self.duty_cycle.turn_off(room, target)
-                await self._send_room(room, False, target)
+                await self._send_room(room, False, temp)
                 return True
             active = self.duty_cycle.is_active_for(room)
             self.duty_cycle.set_setpoint(room, target)
@@ -694,10 +713,12 @@ class BestinController:
                 self._set_thermostat_fields(room, **{SERVICE_SET_TEMPERATURE: target})
                 return True
             if self.duty_cycle.has_preset(room):
-                # 쉬는 프리셋: 목표만 기억하고 월패드에도 보내요.
-                # A paused preset remembers the target and sends it on.
+                # 쉬는 프리셋: 목표만 기억해요. 월패드 설정 온도는 밸브용이라
+                # 그대로 둬요.
+                # A paused preset only remembers the target; the wall setpoint
+                # is the one the valve relies on and stays.
                 self.duty_cycle.set_setpoint(room, target)
-                await self._send_room(room, False, target)
+                await self._send_room(room, False, self.duty_cycle.command_temp(room, target))
                 return True
         return False
 
@@ -1393,6 +1414,7 @@ class BestinController:
                 queue["device_type"], acknowledgment.hex(), queue["send_retry"]
             )
             await self.queue.delete(queue)
+            self._settle(queue, True)
         elif send_retry > max_retry:
             LOGGER.warning(
                 "%s: Failed after %d attempts, no ACK (room %s, value %r, packet %s)",
@@ -1400,6 +1422,14 @@ class BestinController:
                 queue["command_packet"].hex() if queue["command_packet"] else None,
             )
             await self.queue.delete(queue)
+            self._settle(queue, False)
+
+    @staticmethod
+    def _settle(queue: dict, ok: bool) -> None:
+        """기다리는 쪽에 결과를 알려요 / Tell a waiting sender the outcome."""
+        done = queue.get("done")
+        if done is not None and not done.done():
+            done.set_result(ok)
 
     async def process_incoming_data(self):
         """Process incoming data"""

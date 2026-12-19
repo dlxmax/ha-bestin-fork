@@ -193,7 +193,7 @@ def new_ctrl():
     ctrl.duty_cycle = controller.DutyCycleController(
         send_command=ctrl._send_duty_pulse,
         on_state_change=ctrl._duty_cycle_changed,
-        refresh=ctrl._read_room_now,
+        acked=True,
     )
     return ctrl
 hub_module = _load("hub")
@@ -691,6 +691,18 @@ async def unanswered_command():
           ["light: Failed after 2 attempts, no ACK (room 3, value True, packet 02310d)"])
     check("failed command leaves the queue", sent[-1], "deleted")
 
+    # a waiting duty pulse hears the outcome: False when the tries run out,
+    # True on an ACK
+    done = asyncio.get_running_loop().create_future()
+    queue2 = dict(queue, send_retry=1, done=done, acknowledgment=None)
+    for _ in range(2):
+        await ctrl4.handle_packet_queue(queue2)
+    check("a waiting sender hears the failure", done.result(), False)
+    done = asyncio.get_running_loop().create_future()
+    queue3 = dict(queue, send_retry=1, done=done, acknowledgment=b"\x02")
+    await ctrl4.handle_packet_queue(queue3)
+    check("a waiting sender hears the ACK", done.result(), True)
+
 
 asyncio.run(unanswered_command())
 
@@ -898,6 +910,24 @@ def _queued():
     return [(q["sub_type"], q["value"]) for q in ctrl_d.queue.queue]
 
 
+def _pulse(ctrl_str, ack=True):
+    """Send a duty pulse, answer every queued packet (ACK or give up), and
+    return (what was queued, the exception or None)."""
+    async def run():
+        task = _aio.ensure_future(ctrl_d._send_duty_pulse(1, ctrl_str))
+        await _aio.sleep(0)
+        queued = _queued()
+        for q in list(ctrl_d.queue.queue):
+            await ctrl_d.queue.delete(q)
+            ctrl_d._settle(q, ack)
+        try:
+            await task
+        except Exception as ex:  # noqa: BLE001
+            return queued, ex
+        return queued, None
+    return _aio.run(run())
+
+
 _feed()
 st_d = ctrl_d.devices["bestin_thermostat_1"].info.state
 check("RS-485 thermostat offers the duty-cycle presets",
@@ -907,20 +937,32 @@ _aio.run(ctrl_d.enqueue_command("bestin_thermostat_1", None, preset_mode="duty_c
 check("preset picked on RS-485", ctrl_d.duty_cycle.has_preset(1), True)
 check("picking duty_cycle sends nothing by itself", _queued(), [])
 # a pulse while on at 22: only the raised setpoint goes out, rounded to 0.5
-_aio.run(ctrl_d._send_duty_pulse(1, "on/22.3"))
-check("pulse sends only what differs", _queued(), [("set_temperature", 22.5)])
+_aio.run(ctrl_d._put_task("thermostat", 1, 0, "set_temperature", 22.5))
 # while that is queued, a stale read is not taken as a change at the wall
 before = ctrl_d.duty_cycle.rooms[1].last_report
 _feed(on=False, setpoint=19.0)
 check("no wall report while a command is queued",
       ctrl_d.duty_cycle.rooms[1].last_report, before)
 ctrl_d.queue.queue.clear()
+ctrl_d._room_last[1] = (True, 22.0, 21.0)
+queued, err = _pulse("on/22.3")
+check("pulse sends only what differs", queued, [("set_temperature", 22.5)])
+check("an ACKed pulse goes through", err, None)
 # off: off first, then the user's setpoint
 ctrl_d._room_last[1] = (True, 22.5, 21.0)
-_aio.run(ctrl_d._send_duty_pulse(1, "off/22"))
-check("off goes out first, then the setpoint", _queued(),
+queued, err = _pulse("off/22")
+check("off goes out first, then the setpoint", queued,
       [("mode", False), ("set_temperature", 22.0)])
-ctrl_d.queue.queue.clear()
+# the queue gave up (no ACK after every try): the pulse fails, so the
+# controller backs off and tries again instead of counting it sent
+ctrl_d._room_last[1] = (True, 22.0, 21.0)
+queued, err = _pulse("off/22", ack=False)
+check("a pulse with no ACK raises", (queued, type(err).__name__),
+      ([("mode", False)], "RuntimeError"))
+# nothing differs: nothing queued, nothing to wait for
+ctrl_d._room_last[1] = (False, 22.0, 21.0)
+queued, err = _pulse("off/22")
+check("a pulse with nothing to send returns at once", (queued, err), ([], None))
 # turning the room off from HA pauses the preset
 ctrl_d._room_last[1] = (True, 22.0, 21.0)
 _aio.run(ctrl_d.enqueue_command("bestin_thermostat_1", None, mode=False))
