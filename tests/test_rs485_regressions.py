@@ -637,6 +637,45 @@ check(
 )
 check("Gen2 on/off light state", lights["1"]["state"], True)
 
+# Gen2 room replies from guide/dimming_packet_dump.txt. Their length depends on
+# the room (58, 59, 72, 99, 137), records are numbered, and 0x8N is an empty slot.
+gen2 = new_ctrl()
+gen2.gateway_type = "Gen2"
+gen2.hub_id = "hub"
+gen2.devices = {}
+gen2.entity_groups = {}
+gen2.timestamp = 0
+gen2.add_device_callback = lambda signal, device: None
+with open(os.path.join(ROOT, "guide", "dimming_packet_dump.txt"), encoding="utf-8") as f:
+    gen2_lines = [bytearray.fromhex(line) for line in f if line.strip()]
+gen2_replies = [p for p in gen2_lines if p[3] == 0x91 and gen2.verify_checksum(p)]
+check(
+    "every Gen2 room reply is handled",
+    sorted({f"{p[1]:02x}/{len(p)}" for p in gen2_replies if gen2.handle_device_packet(p)}),
+    ["31/99", "32/58", "33/72", "34/59", "35/59", "3f/137"],
+)
+check(
+    "Gen2 lights are numbered by their record",
+    sorted(d for d, p in gen2.devices.items() if p.domain == "light"),
+    ["bestin_light_15_0", "bestin_light_15_1", "bestin_light_15_6",
+     "bestin_light_1_0", "bestin_light_1_1", "bestin_light_1_2",
+     "bestin_light_2_0", "bestin_light_2_4", "bestin_light_3_0",
+     "bestin_light_3_4", "bestin_light_4_0", "bestin_light_5_0"],
+)
+check(
+    "Gen2 even room with an empty first outlet",
+    {d: p.info.state for d, p in gen2.devices.items() if d.startswith("bestin_outlet_4")},
+    {"bestin_outlet_4_1": True, "bestin_outlet_4_standbycut_1": False,
+     "bestin_outlet_4_powercons_1": 2.6, "bestin_outlet_4_cutvalue_1": 10.0},
+)
+# one dump line is several frames run together (163 bytes, bad checksum)
+check(
+    "Gen2 run-together frames are not read as a room",
+    [gen2.handle_device_packet(p) for p in gen2_lines if p[3] == 0x91 and len(p) != p[2]],
+    [False],
+)
+check("Gen2 record 5 is commanded as device 5", gen2.make_light_packet(0, 2, 4, None, True)[7], 5)
+
 
 async def missing_maker():
     ctrl3 = new_ctrl()
