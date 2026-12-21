@@ -676,6 +676,58 @@ check(
 )
 check("Gen2 record 5 is commanded as device 5", gen2.make_light_packet(0, 2, 4, None, True)[7], 5)
 
+# Gen2 light turned on with brightness and color temperature in one call
+# (a scene does this). The Gen2 packet carries one value, and a brightness or
+# color temperature packet leaves on/off as it is (0xFF): each value goes in
+# its own command, after an on command when the light is off.
+_light_mod = sys.modules["homeassistant.components.light"]
+_light_mod.LightEntity = _Entity
+_light_mod.DOMAIN = "light"
+_light_mod.ATTR_BRIGHTNESS = "brightness"
+_light_mod.ATTR_COLOR_TEMP_KELVIN = "color_temp_kelvin"
+light = _load("light")
+
+
+def gen2_light_turn_on(is_on, **kwargs):
+    ctrl_l = new_ctrl()
+    ctrl_l.gateway_type = "Gen2"
+    ctrl_l.timestamp = 0
+    entity = object.__new__(light.BestinLight)
+    entity._device_info = types.SimpleNamespace(
+        device_id="bestin_light_1_0",
+        device_type="light",
+        state={"state": is_on, "brightness": 50, "color_temp": 30},
+    )
+    entity._version_exists = False
+    entity._color_temp_levels = list(range(3000, 5701, 300))
+
+    async def enqueue(data=None, **kw):
+        await ctrl_l.enqueue_command(entity._device_info.device_id, data, **kw)
+
+    entity.enqueue_command = enqueue
+    asyncio.run(entity.async_turn_on(**kwargs))
+    return [
+        bytes(ctrl_l.make_light_packet(0, q["room_id"], q["pos_id"], q["sub_type"], q["value"])[8:11])
+        for q in ctrl_l.queue.queue
+    ]
+
+
+check(
+    "Gen2 light on: brightness and color temperature each sent",
+    gen2_light_turn_on(True, brightness=255, color_temp_kelvin=3000),
+    [bytes([0xFF, 100, 0xFF]), bytes([0xFF, 0xFF, 10])],
+)
+check(
+    "Gen2 light off: turned on first, then each value",
+    gen2_light_turn_on(False, brightness=255, color_temp_kelvin=3000),
+    [bytes([0x01, 0xFF, 0xFF]), bytes([0xFF, 100, 0xFF]), bytes([0xFF, 0xFF, 10])],
+)
+check(
+    "Gen2 light off: plain turn on is one command",
+    gen2_light_turn_on(False),
+    [bytes([0x01, 0xFF, 0xFF])],
+)
+
 
 async def missing_maker():
     ctrl3 = new_ctrl()

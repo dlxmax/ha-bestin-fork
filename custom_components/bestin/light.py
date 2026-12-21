@@ -196,7 +196,14 @@ class BestinLight(BestinDevice, LightEntity):
             switch = light_command if self._has_smartlight else STATE_ON
             await self.enqueue_command(switch=switch)
         elif command_kwargs:
-            await self.enqueue_command(**command_kwargs)
+            # 로컬 Gen2 패킷은 값을 하나만 담고, 밝기·색온도 패킷은 켜짐 바이트를 0xFF(그대로)로 둬요.
+            # 그래서 꺼져 있으면 먼저 켜고, 밝기와 색온도를 하나씩 보내요.
+            # A local Gen2 packet carries one value, and a brightness or color temperature packet
+            # leaves on/off as it is (0xFF). So turn on first when off, then send each value.
+            if not self.is_on:
+                await self.enqueue_command(True)
+            for sub_type, value in command_kwargs.items():
+                await self.enqueue_command(**{sub_type: value})
         else:
             await self.enqueue_command(True)
 
