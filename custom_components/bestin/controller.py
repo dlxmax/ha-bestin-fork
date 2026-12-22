@@ -128,6 +128,25 @@ class AsyncQueue:
         return len(self.queue)
 
 
+def gen2_state_layout(packet: bytes) -> tuple[int, int] | None:
+    """Gen2 방 상태 답(0x91)의 (조명 레코드 수, 콘센트 레코드 수). 길이가 안 맞으면 None.
+
+    머리 17바이트, 조명 레코드 13바이트씩, 콘센트 레코드 14바이트씩, 체크섬
+    1바이트예요. 콘센트 수는 packet[11] 이고 조명 수는 길이로 정해져요.
+    (light records, outlet records) of a Gen2 room status reply (0x91), or
+    None when the length does not fit: a 17-byte head, 13-byte light records,
+    14-byte outlet records and a 1-byte checksum. packet[11] is the outlet
+    count; the light count follows from the length.
+    """
+    if len(packet) < 18 or packet[1] & 0xF0 != 0x30:
+        return None
+    o_count = packet[11]
+    rest = len(packet) - 18 - 14 * o_count
+    if rest < 0 or rest % 13:
+        return None
+    return rest // 13, o_count
+
+
 class BestinController:
     """Controller for managing Bestin devices and communication."""
     # all-room heating summary (0xA1); None until the first reply
@@ -1112,46 +1131,56 @@ class BestinController:
         return room_id, state_general
     
     def parse_state_gen2(self, packet: bytearray) -> tuple[dict, int]:
-        """Parse Gen2 state data from a packet"""
+        """Parse Gen2 state data from a packet
+
+        레코드의 첫 바이트가 기기 번호예요. 명령은 (번호 - 1)을 위치로 보내므로
+        엔티티 번호도 기기 번호로 만들어요. 0x80 비트가 선 레코드는 빈 자리예요.
+        A record's first byte is its device number. Commands address
+        (number - 1), so entities are numbered by it too. A record with bit
+        0x80 set is an empty slot.
+        """
         state_gen2 = {"light": {}, "outlet": {}}
         room_id = packet[1] & 0x0F
+        l_count, o_count = gen2_state_layout(packet)
 
-        l_count = packet[10] if room_id % 2 else packet[10] & 0x0F
-        o_count = packet[11]
-        base_count = l_count if room_id % 2 else o_count
+        rec = 17
+        for pos in range(l_count):
+            number = packet[rec]
+            if not number & 0x80:
+                i = (number & 0x7F) - 1 if number & 0x7F else pos
+                l_idx = rec + 1
+                brightness, color_temp = packet[l_idx + 1], packet[l_idx + 2]
+                dc_value = int.from_bytes(packet[l_idx + 8:l_idx + 10], byteorder="big") / 10
 
-        l_idx = 18
-        o_idx = l_idx + (base_count * 13)
+                # 밝기 조절이 없는 조명은 밝기와 색온도가 0 입니다. 예전에는 이런
+                # 조명을 건너뛰어 엔티티가 생기지 않았습니다. light.py 는 0 이면
+                # 켜기/끄기 전용으로 처리합니다. (pjb5592 님 포크에서 찾은 문제)
+                # Lights without dimming report 0 brightness and color temperature.
+                # They used to be skipped, so they never got an entity. light.py
+                # treats 0 as on/off only. (Found in pjb5592's fork.)
+                state_gen2["light"][str(i)] = {
+                    ATTR_STATE: packet[l_idx] == 0x01,
+                    ColorMode.BRIGHTNESS: brightness,
+                    ColorMode.COLOR_TEMP: color_temp,
+                }
+                state_gen2["light"][f"dcvalue_{str(i)}"] = dc_value
+            rec += 13
 
-        for i in range(l_count):
-            brightness, color_temp = packet[l_idx + 1], packet[l_idx + 2]
-            dc_value = int.from_bytes(packet[l_idx + 8:l_idx + 10], byteorder="big") / 10
+        for pos in range(o_count):
+            number = packet[rec]
+            if not number & 0x80:
+                i = (number & 0x0F) - 1 if number & 0x0F else pos
+                o_idx = rec + 1
+                outlet_state = bool(packet[o_idx] & 0x01)
+                standby_cut = bool(packet[o_idx] & 0x10)
+                power_cons = int.from_bytes(packet[o_idx + 8:o_idx + 10], byteorder="big") / 10
+                cut_value = int.from_bytes(packet[o_idx + 6:o_idx + 8], byteorder="big") / 10
 
-            # 밝기 조절이 없는 조명은 밝기와 색온도가 0 입니다. 예전에는 이런
-            # 조명을 건너뛰어 엔티티가 생기지 않았습니다. light.py 는 0 이면
-            # 켜기/끄기 전용으로 처리합니다. (pjb5592 님 포크에서 찾은 문제)
-            # Lights without dimming report 0 brightness and color temperature.
-            # They used to be skipped, so they never got an entity. light.py
-            # treats 0 as on/off only. (Found in pjb5592's fork.)
-            state_gen2["light"][str(i)] = {
-                ATTR_STATE: packet[l_idx] == 0x01,
-                ColorMode.BRIGHTNESS: brightness,
-                ColorMode.COLOR_TEMP: color_temp,
-            }
-            state_gen2["light"][f"dcvalue_{str(i)}"] = dc_value
-            l_idx += 13
-
-        for i in range(o_count):
-            outlet_state = bool(packet[o_idx] & 0x01)
-            standby_cut = bool(packet[o_idx] & 0x10)
-            power_cons = int.from_bytes(packet[o_idx + 8:o_idx + 10], byteorder="big") / 10
-            cut_value = int.from_bytes(packet[o_idx + 6:o_idx + 8], byteorder="big") / 10
-
-            state_gen2["outlet"][str(i)] = outlet_state
-            state_gen2["outlet"][f"standbycut_{str(i)}"] = standby_cut
-            state_gen2["outlet"][f"powercons_{str(i)}"] = power_cons
-            state_gen2["outlet"][f"cutvalue_{str(i)}"] = cut_value
-            o_idx += 14
+                state_gen2["outlet"][str(i)] = outlet_state
+                state_gen2["outlet"][f"standbycut_{str(i)}"] = standby_cut
+                state_gen2["outlet"][f"powercons_{str(i)}"] = power_cons
+                state_gen2["outlet"][f"cutvalue_{str(i)}"] = cut_value
+            rec += 14
 
         return room_id, state_gen2
 
@@ -1301,7 +1330,8 @@ class BestinController:
             elif (
                 (self.gateway_type == "General" and packet_len == 30) or
                 (self.gateway_type == "AIO" and packet_len in [20, 22]) or
-                (self.gateway_type == "Gen2" and packet_len in [59, 72, 98, 150])
+                (self.gateway_type == "Gen2" and command == 0x91 and packet[2] == packet_len
+                 and gen2_state_layout(packet) is not None)
             ):
                 room_id, device_state = getattr(
                     self, f"parse_state_{self.gateway_type}".lower()
