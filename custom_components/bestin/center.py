@@ -169,6 +169,13 @@ REFUSAL_HOLD_SECONDS = (300, 600, 1200, 2400, 3600)
 # A day of request times, for the calls-per-hour figures in diagnostics.
 CALL_HISTORY_SECONDS = 24 * 3600
 
+# 예전에 있던 기기가 기기 목록에서 0개로 나오면 목록을 다시 읽는 간격 (초).
+# 5분, 15분 뒤, 그다음은 돌아올 때까지 매시간이에요. 목록이 정상이면 읽지 않아요.
+# When a kind of device that worked before shows 0 in the device list, read the
+# list again after these delays (seconds): 5 min, 15 min, then hourly until it
+# returns. A normal list adds no reads.
+LIST_RECHECK_SECONDS = (300, 900, 3600)
+
 # 자주 읽기 옵션에 보여 줄 기기 이름 / Device names for the frequent-read option.
 READ_LABELS = {
     "livinglight": ("조명", "Lights"),
@@ -412,6 +419,8 @@ class CenterAPIv2:
         self.car_store = None
 
         self.features_list: list[dict] = []
+        self._list_recheck_unsub = None
+        self._list_rechecks = 0
         # 진단용 최근 서버 요청 (방식, 경로, 상태, 실패 시 응답 앞부분).
         # 예전에는 실패해도 상태 줄만 로그에 남아서 서버가 왜 거절했는지
         # 알 수 없었습니다 (이슈 #8).
@@ -2215,6 +2224,100 @@ class CenterAPIv2:
             await self.process_features(resp["features"])
         except Exception:  # noqa: BLE001
             LOGGER.exception("Error reading the devices in the device list")
+        self._schedule_list_recheck()
+
+    def _short_kinds(self) -> set[str]:
+        """목록에 0개로 나오지만 엔티티가 있는 기기 종류.
+        Kinds the device list shows as 0 that already have entities here.
+
+        엔티티가 있으면 예전에는 있었다는 뜻이에요. 처음부터 없는 종류는
+        엔티티가 없어서 다시 읽지 않아요.
+        Entities mean the kind worked before. A kind the home never had has
+        no entities, so it causes no reads.
+        """
+        zero = {f.get("name") for f in self.features_list if f.get("quantity") == 0}
+        if not zero:
+            return set()
+        prefix = f"{BRAND_PREFIX}_"
+        known = set()
+        registry = er.async_get(self.hass)
+        for entry in er.async_entries_for_config_entry(registry, self.entry.entry_id):
+            uid = entry.unique_id or ""
+            if uid.startswith(prefix):
+                known.add(uid[len(prefix):].split("-", 1)[0].split("_", 1)[0])
+        return zero & known
+
+    def _schedule_list_recheck(self) -> None:
+        """빠진 종류가 있으면 목록을 다시 읽을 때를 잡아요.
+        Schedule the next device list read while a known kind shows 0."""
+        if self._list_recheck_unsub is not None:
+            return
+        short = self._short_kinds()
+        if not short:
+            self._list_rechecks = 0
+            return
+        if not self._list_rechecks:
+            LOGGER.warning(
+                "The device list shows 0 %s, which this home had before. Reading "
+                "the list again in 5 and 15 minutes, then hourly until they return. "
+                "If they were removed for good, delete their entities to stop this",
+                ", ".join(sorted(short)),
+            )
+        delay = LIST_RECHECK_SECONDS[min(self._list_rechecks, len(LIST_RECHECK_SECONDS) - 1)]
+        self._list_rechecks += 1
+
+        @callback
+        def _due(_now) -> None:
+            self._list_recheck_unsub = None
+            self.hass.async_create_task(self._recheck_list())
+
+        self._list_recheck_unsub = async_call_later(self.hass, delay, _due)
+
+    async def _recheck_list(self) -> None:
+        """목록을 다시 읽고 돌아온 종류만 읽어요. 명령은 보내지 않아요.
+        Read the list again and read only the kinds that returned. No commands."""
+        resp = None
+        if not self.holding():
+            try:
+                resp = await self._get_feature_list()
+            except Exception as ex:  # noqa: BLE001
+                LOGGER.debug(f"Device list re-read failed: {why(ex)}")
+        if not (
+            isinstance(resp, dict)
+            and self.result_after_request(resp) == "ok"
+            and isinstance(resp.get("features"), list)
+        ):
+            self._schedule_list_recheck()
+            return
+        fresh = {f.get("name"): f for f in resp["features"] if isinstance(f, dict)}
+        back = [
+            fresh[f["name"]] for f in self.features_list
+            if f.get("quantity") == 0 and (fresh.get(f.get("name")) or {}).get("quantity")
+        ]
+        if back:
+            names = {f["name"] for f in back}
+            self.features_list = [
+                fresh[f["name"]] if f.get("name") in names else f
+                for f in self.features_list
+            ]
+            LOGGER.info(
+                "The device list shows %s again; reading them now",
+                ", ".join(sorted(names)),
+            )
+            # 난방은 다음 조회 때 방별 차례로 들어가요.
+            # Heating joins at the next scan, with its per-room schedule.
+            reads = [
+                (f["name"], i)
+                for f in back if f["name"] != "thermostat"
+                for i in range(1, 2 if f["name"] == "livinglight" else f["quantity"] + 1)
+            ]
+            for index, (name, room_id) in enumerate(reads):
+                if self.holding():
+                    break
+                if index:
+                    await asyncio.sleep(READ_GAP_SECONDS)
+                await self.fetch_feature_status(name, room_id)
+        self._schedule_list_recheck()
 
 
 class BestinCenterAPI(CenterAPIv2):
@@ -2344,6 +2447,9 @@ class BestinCenterAPI(CenterAPIv2):
         for cancel in self.feature_status_retry.values():
             cancel()
         self.feature_status_retry.clear()
+        if self._list_recheck_unsub is not None:
+            self._list_recheck_unsub()
+            self._list_recheck_unsub = None
         # 세션을 닫지 않으면 다시 불러올 때마다 'Unclosed client session' 이 쌓입니다.
         # Close the session, or every reload leaves one open ("Unclosed client session").
         if not self.session.closed:
