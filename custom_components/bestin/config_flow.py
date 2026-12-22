@@ -100,7 +100,6 @@ from .iparkapp_const import (
     LOGIN_DATA_PATH,
     LOGIN_LANDING_PATH,
     USER_AGENT,
-    CONF_DUTY_PULSE_ORDER,
     ROOM_SETTING_PREFIXES,
 )
 
@@ -1343,6 +1342,18 @@ class OptionsFlowHandler(OptionsFlow):
         """Initialize options flow."""
         self.entry = entry
     
+    @staticmethod
+    def _interval_box(unit: str) -> Any:
+        """스캔 간격 칸 / The scan interval box.
+
+        예전 iPark 앱 방식은 초, 나머지는 분이라서 단위를 칸 옆에 보여 줘요.
+        The old iPark app route counts seconds and the others minutes, so the
+        unit shows beside the box.
+        """
+        return selector({
+            "number": {"min": 1, "step": 1, "unit_of_measurement": unit, "mode": "box"}
+        })
+
     def get_data_schema(self) -> vol.Schema:
         """Get the appropriate schema based on the entry data."""
         # iPark 스마트홈 앱 — new gateway type takes its own option panel.
@@ -1353,18 +1364,16 @@ class OptionsFlowHandler(OptionsFlow):
                     default=self.entry.options.get(
                         CONF_SCAN_INTERVAL, DEFAULT_POLL_INTERVAL
                     ),
-                ): cv.positive_int,
+                ): self._interval_box("s"),
             }
-            self._add_pulse_order_field(fields)
             return vol.Schema(fields)
         if CONF_UNITE3 in self.entry.data:
             fields = {
                 vol.Required(
                     CONF_SCAN_INTERVAL,
                     default=self.entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
-                ): cv.positive_int,
+                ): self._interval_box("min"),
             }
-            self._add_pulse_order_field(fields)
             return vol.Schema(fields)
         if CONF_SESSION not in self.entry.data:
             fields = {
@@ -1377,8 +1386,6 @@ class OptionsFlowHandler(OptionsFlow):
                     default=self.entry.options.get("packet_viewer", DEFAULT_PACKET_VIEWER)
                 ): cv.boolean,
             }
-            # RS-485 도 듀티 사이클을 해요 / RS-485 duty cycles too.
-            self._add_pulse_order_field(fields)
             return vol.Schema(fields)
         fields = {
             vol.Required(
@@ -1387,7 +1394,7 @@ class OptionsFlowHandler(OptionsFlow):
                     CONF_SCAN_INTERVAL,
                     DEFAULT_V2_SCAN_INTERVAL if self._is_v2() else DEFAULT_SCAN_INTERVAL,
                 )
-            ): cv.positive_int,
+            ): self._interval_box("min"),
         }
         if self._is_v2():
             # 차량 입출차 읽기: 끄기, 정기 조회와 함께, 2분마다 (자동화용).
@@ -1414,8 +1421,6 @@ class OptionsFlowHandler(OptionsFlow):
                 }
             })
             self._add_frequent_fields(fields)
-        # 1.0 과 2.0 도 듀티 사이클을 해요 / 1.0 and 2.0 duty cycle too.
-        self._add_pulse_order_field(fields)
         return vol.Schema(fields)
 
     def _api(self) -> Any:
@@ -1487,20 +1492,6 @@ class OptionsFlowHandler(OptionsFlow):
         """스마트홈 2.0 (클라우드) 항목 / A Smart Home 2.0 cloud entry."""
         return CONF_SESSION in self.entry.data and CONF_USERNAME not in self.entry.data
 
-    def _add_pulse_order_field(self, fields: dict[Any, Any]) -> None:
-        """듀티 사이클 펄스 순서 / Duty-cycle pulse order.
-
-        방별 온도계와 밸브 열림 시간은 온도조절기 기기 페이지에 있어요.
-        A room's thermometer and valve open time are on the thermostat
-        device page.
-        """
-        # 비우면 순서가 지워지도록 suggested_value 를 써요.
-        # suggested_value so clearing the field really removes the order.
-        fields[vol.Optional(
-            CONF_DUTY_PULSE_ORDER,
-            description={"suggested_value": self.entry.options.get(CONF_DUTY_PULSE_ORDER)},
-        )] = selector({"text": {}})
-
     async def async_step_init(
         self,
         user_input: dict[str, Any] | None = None
@@ -1527,6 +1518,11 @@ class OptionsFlowHandler(OptionsFlow):
                 key: value for key, value in self.entry.options.items()
                 if key.startswith(ROOM_SETTING_PREFIXES)
             }
+            if CONF_SCAN_INTERVAL in user_input:
+                # 숫자 칸은 소수로 줘요 / The number box gives a float.
+                user_input = {
+                    **user_input, CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL])
+                }
             return self.async_create_entry(title="", data={**kept, **user_input})
 
         return self.async_show_form(

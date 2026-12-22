@@ -17,7 +17,6 @@ from homeassistant.helpers.event import async_track_time_interval
 from .const import (
     DOMAIN,
     NAME,
-    VERSION,
     LOGGER,
     SMART_HOME_1,
     SMART_HOME_2,
@@ -398,9 +397,6 @@ class BestinHub:
         self._offline = False
         self._notified = False
         self._unsub_watchdog: Callable[[], None] | None = None
-        # 허브 디바이스의 레지스트리 id (__init__.py 에서 설정).
-        # Registry id of the hub device, set in __init__.py.
-        self.device_id: str | None = None
 
     @staticmethod
     def get_hub(hass: HomeAssistant, entry: ConfigEntry) -> BestinCenterAPI | BestinController:
@@ -442,9 +438,18 @@ class BestinHub:
         return NAME
     
     @property
-    def sw_version(self) -> str:
-        """Get the software version of the hub."""
-        return VERSION
+    def sw_version(self) -> None:
+        """펌웨어 버전은 몰라요 / The firmware version is unknown.
+
+        서버는 월패드 펌웨어를 알려 주지 않아요. 예전에는 통합구성요소 버전을
+        여기 넣어서 기기 화면에 엉뚱한 "펌웨어: 1.5.0"이 보였어요. None 을
+        넘겨야 HA 가 기기 등록부에 남은 예전 값을 지워요.
+        The server doesn't report the wallpad firmware. This used to return
+        the integration's own version, so device pages showed a wrong
+        "Firmware: 1.5.0". Passing None makes HA clear the old value saved
+        in its device registry.
+        """
+        return None
 
     @property
     def cntr_version(self) -> str:

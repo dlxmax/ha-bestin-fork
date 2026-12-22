@@ -520,23 +520,10 @@ def _register_hub_device(hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub
     is known. v1.4.4 through v1.4.21 read it earlier, and a new RS-485 install
     (no saved mode yet) failed setup with "NoneType is not subscriptable".
     """
-    # 허브 디바이스 등록 — Register the hub as a device so per-platform
-    # device entries' ``via_device`` references resolve. v1.4.3 까지는 각 엔티티
-    # 가 ``via_device=(DOMAIN, hub_id)`` 를 선언했지만 일치하는 부모 디바이스
-    # 가 등록되지 않아 HA 가 경고를 찍었고, HA 2025.12 부터는 이로 인해 엔티티
-    # 가 unavailable 로 빠집니다. 모든 게이트웨이 (controller, center, iparkapp)
-    # 에 공통으로 적용됩니다. v1.4.4.
-    # Without this, HA logs:
-    #   'device_registry.async_get_or_create' referencing a non existing
-    #   `via_device` (...). This will stop working in Home Assistant 2025.12.0.
-    # ...and on HA ≥ 2025.12 it actually breaks: every entity with a missing
-    # via_device parent is rendered "unavailable".
-    #
-    # v1.4.11 부터 이 디바이스는 단순한 부모 노드가 아니라, 세대에 하나뿐인
-    # 장치(도어락 / 외출 모드 / 환기)를 직접 담습니다 — device.py 참고.
-    # Since v1.4.11 this entry is not just a parent node: the one-per-home
-    # devices (doorlock / away mode / ventilation) live directly on it. See
-    # device.py.
+    # 세대에 하나뿐인 장치(도어락 / 외출 모드 / 환기)는 이 허브 디바이스에
+    # 직접 붙어요. device.py 를 보세요.
+    # The one-per-home devices (doorlock / away mode / ventilation) live
+    # directly on this hub device. See device.py.
     device_registry = dr.async_get(hass)
     hub_device = device_registry.async_get_or_create(
         config_entry_id=entry.entry_id,
@@ -546,9 +533,13 @@ def _register_hub_device(hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub
         name=hub.name,
         sw_version=hub.sw_version,
     )
-    # 하위 디바이스가 via_device_id 로 가리킬 수 있도록 보관합니다.
-    # Kept so child devices can point at it with via_device_id.
-    hub.device_id = hub_device.id
+    # 예전에는 모든 디바이스를 허브에 연결해서 기기 화면마다 "BESTIN을 통해
+    # 연결됨"이 보였어요. 등록부에 남은 연결은 직접 지워야 사라져요.
+    # Every device used to be linked to the hub, so each device page said
+    # "Connected via BESTIN". A link saved in the registry stays until cleared.
+    for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
+        if device.via_device_id == hub_device.id:
+            device_registry.async_update_device(device.id, via_device_id=None)
 
     # 허브 디바이스가 존재해야 실행할 수 있는 v1.4.11 정리 작업들.
     # v1.4.11 cleanups — these need the hub device to exist first.

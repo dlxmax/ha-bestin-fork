@@ -30,6 +30,7 @@ class _Platform(enum.Enum):
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    TEXT = "text"
     TIME = "time"
     BUTTON = "button"
     EVENT = "event"
@@ -402,6 +403,23 @@ sys.modules["homeassistant.helpers.device_registry"].async_get = lambda hass: ty
 integration._cleanup_car_entity(None, entry)
 check("off removes only the car event", sorted(_registry.entities), ["button.bestin_lock"])
 check("off removes the emptied car device", _removed_devices, ["dev_car"])
+
+# --- the hub link is cleared from saved devices ------------------------------------------
+_dr = sys.modules["homeassistant.helpers.device_registry"]
+_cleared = []
+_dr.async_get = lambda hass: types.SimpleNamespace(
+    async_get_or_create=lambda **kw: types.SimpleNamespace(id="hub"),
+    async_update_device=lambda did, **kw: _cleared.append((did, kw)))
+_dr.async_entries_for_config_entry = lambda reg, eid: [
+    types.SimpleNamespace(id="hub", via_device_id=None),
+    types.SimpleNamespace(id="heating", via_device_id="hub"),
+    types.SimpleNamespace(id="other", via_device_id="elsewhere")]
+for _name in ("_merge_main_device_into_hub", "_cleanup_legacy_doorlock_subtype",
+              "_cleanup_heat_supply_sensors"):
+    setattr(integration, _name, lambda *a: None)
+integration._register_hub_device(None, entry, types.SimpleNamespace(
+    hub_id="h", wp_version="2.0", name="BESTIN", sw_version=None))
+check("only links to the hub are cleared", _cleared, [("heating", {"via_device_id": None})])
 
 # --- event entity fires per record ------------------------------------------------------
 class _EventEntity:

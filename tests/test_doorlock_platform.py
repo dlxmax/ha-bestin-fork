@@ -31,6 +31,7 @@ class _Platform(enum.Enum):
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    TEXT = "text"
     TIME = "time"
     BUTTON = "button"
     EVENT = "event"

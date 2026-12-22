@@ -231,6 +231,16 @@ c.rooms[4].sent = (True, 13.0)
 c.wall_report(4, True, 18.0)
 check("a wall change ends away", c.rooms[4].preset, "none")
 
+# --- set from the heating device page --------------------------------------
+c, _ = make(order="5,3,4")
+c._chain = [3, 4]
+c.set_pulse_order("4, 2,x,4")
+check("device page: order parsed", c.pulse_order, [4, 2])
+check("device page: chain keeps only listed rooms", c._chain, [4])
+c.set_pulse_order("")
+check("device page: empty clears the order", c.pulse_order, [])
+check("device page: empty clears the chain", c._chain, [])
+
 print()
 if failures:
     print(f"{len(failures)} FAILED")

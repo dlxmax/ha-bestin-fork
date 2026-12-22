@@ -208,25 +208,24 @@
                 }
             },
             "settings": {
-                "title": "Adjust User Options",
-                "description": "Thermostats with the duty cycle (RS-485, Smart Home 1.0, the iPark Smarthome App option, Smart Home 3.0, and Smart Home 2.0 per-room thermostats) have four presets: Wall unit (the wall unit runs the room on its own sensor), Duty cycle (HA heats the room in pulses up to the target you set), Away and Frost. 2.0 thermostats that aren't per-room keep the standard presets, which only set a temperature. Each room's thermometer and valve open time, and the night setback for rooms on the Duty cycle preset, are set on the BESTIN Heating device page. Use the importable HA Blueprints under `blueprints/automation/bestin/` for vacation / away schedules. See the [iPark Smarthome App guide]({duty_cycle_guide_url}) for details.",
+                "title": "Settings",
+                "description": "Each room's thermometer and valve open time, the night setback and the pulse order are on the BESTIN Heating device page. How the heating presets work: [guide]({duty_cycle_guide_url}).",
                 "data": {
                     "max_send_retry": "Max Send Retry",
                     "packet_viewer": "Packet Viewer",
-                    "scan_interval": "Scan Interval (minutes)",
+                    "scan_interval": "Scan Interval",
                     "car_poll": "Car entries",
-                    "duty_pulse_order": "Pulse order (rooms, smallest floor coil first)",
                     "energy_reads": "Energy reads",
                     "frequent_reads": "Devices to read often",
                     "frequent_minutes": "Frequent read interval (minutes)",
                     "skip_reads": "Devices not to read"
                 },
                 "data_description": {
-                    "car_poll": "Fires an event with the plate when a car enters or leaves the complex's car park. Pick every 2 minutes if an automation uses it; with the regular update, events can arrive up to one scan interval late.",
-                    "duty_pulse_order": "Room numbers separated by commas, for example 5,3,4,2,1. The listed rooms never pulse together. When one has finished its rest, every listed room at least halfway through its rest pulses with it, one after another in this order, so every pulse after the first opens onto a manifold full of hot water. Put the room with the smallest floor coil first and the biggest last. Leave empty to let each room run on its own.",
+                    "scan_interval": "⚠ Short intervals can get the account blocked. Each device is read once per interval.",
+                    "car_poll": "Fires an event with the plate when a car enters or leaves. Pick every 2 minutes if an automation uses it. ⚠ Every 2 minutes adds 30 requests an hour, which can get the account blocked.",
                     "energy_reads": "Once a day reads at 00:10, then hourly while the figures haven't changed (up to 6 times). Electricity today is then unavailable.",
                     "frequent_reads": "Other devices are read every scan interval, heating rooms every 30 minutes (every 2 hours when off or on a room sensor). Too many requests can get the account blocked. With these settings: about {calls_per_hour} requests an hour; the last hour: {calls_last_hour}.",
-                    "frequent_minutes": "How often the devices above are read. At 5 minutes, each device adds 12 requests an hour.",
+                    "frequent_minutes": "⚠ Short intervals can get the account blocked. At 5 minutes, each device above adds 12 requests an hour; at 15 minutes, 4.",
                     "skip_reads": "Never read, not even at startup. A device whose entities are all disabled isn't read either."
                 }
             },
@@ -337,6 +336,11 @@
             },
             "boost": {
                 "name": "{num}. {room} boost"
+            }
+        },
+        "text": {
+            "duty_pulse_order": {
+                "name": "Duty cycle pulse order"
             }
         },
         "time": {

@@ -28,6 +28,7 @@ class _Platform(enum.Enum):
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    TEXT = "text"
     TIME = "time"
     BUTTON = "button"
     EVENT = "event"
@@ -146,7 +147,8 @@ class _DeviceRegistry:
 
 _device_registry = _DeviceRegistry()
 _entity_registry = types.SimpleNamespace(entities={})
-_dr = _module("homeassistant.helpers.device_registry", async_get=lambda hass: _device_registry)
+_dr = _module("homeassistant.helpers.device_registry", async_get=lambda hass: _device_registry,
+              async_entries_for_config_entry=lambda reg, entry_id: [])
 _er = _module("homeassistant.helpers.entity_registry", async_get=lambda hass: _entity_registry)
 sys.modules["homeassistant.helpers"].device_registry = _dr
 sys.modules["homeassistant.helpers"].entity_registry = _er

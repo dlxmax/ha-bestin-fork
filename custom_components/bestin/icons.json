@@ -62,6 +62,11 @@
         }
       }
     },
+    "text": {
+      "duty_pulse_order": {
+        "default": "mdi:order-numeric-ascending"
+      }
+    },
     "time": {
       "night_setback_start": {
         "default": "mdi:clock-start"

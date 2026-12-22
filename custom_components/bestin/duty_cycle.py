@@ -1418,6 +1418,16 @@ class DutyCycleController:
         if self._on_state_change is not None:
             self._on_state_change(st.room, st)
 
+    def set_pulse_order(self, value: Any) -> None:
+        """기기 페이지에서 바꾼 펄스 순서 / Pulse order changed on the device
+        page. A chain already lined up keeps only the rooms still listed."""
+        self.pulse_order = self._parse_order(value)
+        self._chain = [r for r in self._chain if r in self.pulse_order]
+        LOGGER.info(
+            "듀티 사이클 펄스 순서 / pulse order: %s",
+            ",".join(map(str, self.pulse_order)) or "none",
+        )
+
     def set_night_setback(
         self,
         enabled: bool | None = None,
