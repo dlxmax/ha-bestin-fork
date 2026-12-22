@@ -61,6 +61,9 @@ from .const import (
     CONF_CAR_POLL,
     CAR_POLL_MODES,
     DEFAULT_CAR_POLL,
+    CONF_ENERGY_READS,
+    DEFAULT_ENERGY_READS,
+    ENERGY_READS_MODES,
 )
 from .v2_account import v2_account_base_url, v2_account_login
 from .unite3_client import (
@@ -90,6 +93,7 @@ from .iparkapp_const import (
     DEFAULT_POLL_INTERVAL,
     DEFAULT_V2_SCAN_INTERVAL,
     CONF_FREQUENT_READS,
+    CONF_SKIP_READS,
     CONF_FREQUENT_MINUTES,
     DEFAULT_FREQUENT_MINUTES,
     FREQUENT_MINUTES_RANGE,
@@ -1398,6 +1402,17 @@ class OptionsFlowHandler(OptionsFlow):
                     "mode": "dropdown",
                 }
             })
+            # 에너지: 매시간이나 하루 한 번 / Energy: every hour or once a day.
+            fields[vol.Required(
+                CONF_ENERGY_READS,
+                default=self.entry.options.get(CONF_ENERGY_READS, DEFAULT_ENERGY_READS),
+            )] = selector({
+                "select": {
+                    "options": list(ENERGY_READS_MODES),
+                    "translation_key": CONF_ENERGY_READS,
+                    "mode": "dropdown",
+                }
+            })
             self._add_frequent_fields(fields)
         # 1.0 과 2.0 도 듀티 사이클을 해요 / 1.0 and 2.0 duty cycle too.
         self._add_pulse_order_field(fields)
@@ -1443,6 +1458,18 @@ class OptionsFlowHandler(OptionsFlow):
                 "step": 1,
                 "unit_of_measurement": "min",
                 "mode": "box",
+            }
+        })
+        # 읽지 않을 기기: 같은 선택지 / Devices not to read: the same choices.
+        skipped = [str(k) for k in (self.entry.options.get(CONF_SKIP_READS) or [])]
+        skip_choices = dict(choices)
+        for key in skipped:
+            skip_choices.setdefault(key, key)
+        fields[vol.Optional(CONF_SKIP_READS, default=skipped)] = selector({
+            "select": {
+                "options": [{"value": k, "label": v} for k, v in skip_choices.items()],
+                "multiple": True,
+                "mode": "dropdown",
             }
         })
 

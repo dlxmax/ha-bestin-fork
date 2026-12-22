@@ -54,6 +54,18 @@ check("clamp minutes bad", dc.SlabUpkeep.clamp_minutes("x"), 0.0)
 check("clamp ceiling bad", dc.SlabUpkeep.clamp_ceiling(None), 1.0)
 check("clamp ceiling high", dc.SlabUpkeep.clamp_ceiling(9), 3.0)
 
+# Pulses an hour for the call estimate: at full duty a pulse and its minimum rest.
+p = dc.DutyCycleController(send_command=_send)
+check("no rooms, no pulses", p.pulses_per_hour(), 0.0)
+p.set_preset(1, "duty_cycle")
+p.get_room(1).target_duty_pct = 100.0
+check("full duty", p.pulses_per_hour(), 3600.0 / (p.pulse_for(1) + profile.min_rest_s))
+p.get_room(1).paused = True
+check("a paused room makes none", p.pulses_per_hour(), 0.0)
+p.get_room(1).paused = False
+p.get_room(1).target_duty_pct = 0.0
+check("at target, none", p.pulses_per_hour(), 0.0)
+
 # Off: above target means no pulse, as before.
 c = dc.DutyCycleController(send_command=_send)
 c.set_preset(1, "duty_cycle")

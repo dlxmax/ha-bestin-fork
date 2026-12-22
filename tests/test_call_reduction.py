@@ -8,6 +8,8 @@
 3. The check read after a duty-cycle off counts as the room's regular read.
 4. Calls are counted for diagnostics, and the options form gets an estimate.
 5. A duty-cycle pulse that fails raises, so the controller backs off.
+6. "Refresh now" reads every wanted device once, at most every 5 min, and
+   sends nothing while paused after a refusal.
 
 Uses real aiohttp against a local test server, Home Assistant stubbed.
 Run with: uv run --with aiohttp python tests/test_call_reduction.py
@@ -110,6 +112,12 @@ bst_const.CAR_POLL_FAST = "fast"
 bst_const.DEFAULT_CAR_POLL = "regular"
 bst_const.CAR_FAST_POLL_SECONDS = 120
 bst_const.V2_ACCOUNT_REFRESH_MINUTES = 50
+bst_const.CONF_ENERGY_READS = "energy_reads"
+bst_const.ENERGY_READS_DAILY = "daily"
+bst_const.ENERGY_READS_MODES = ("hourly", "daily")
+bst_const.DEFAULT_ENERGY_READS = "hourly"
+bst_const.ENERGY_DAILY_HOUR = 0
+bst_const.ENERGY_DAILY_RETRIES = 6
 for _key, _val in (("SPEED_STR_LOW", "low"), ("SPEED_STR_MEDIUM", "mid"),
                    ("SPEED_STR_HIGH", "high")):
     setattr(bst_const, _key, _val)
@@ -204,7 +212,9 @@ async def feature_handler(request):
         return web.json_response({"result": server["put_result"]})
     if name == "thermostat":
         unit = request.query.get("unit")
-        return web.json_response({"result": "ok", "units": [{"unit": unit, "state": "off/25/21"}]})
+        # 1번 방은 켜져 있고 2번 방은 꺼져 있어요. / Room 1 is on, room 2 off.
+        state = "on/25/21" if unit == "room1" else "off/25/21"
+        return web.json_response({"result": "ok", "units": [{"unit": unit, "state": state}]})
     if name == "livinglight":
         return web.json_response({"result": "ok", "units": [{"unit": "switch1", "state": "off"}]})
     return web.json_response({"result": "ok", "units": []})
@@ -299,11 +309,21 @@ async def main():
     # 3 in the regular update, 1 + 2 frequent, 1 check read
     check("  ...every one, once", counts["last_24h"], 7)
     check("  ...by clock hour", sum(counts["by_hour"].values()), counts["last_24h"])
+    disabled = api._car_entity_disabled
+    api._car_entity_disabled = lambda: False
     # gas hourly (1) + car entries (1) + room 1 twice an hour (2) + light and
     # room 2 every 5 min (24) + token (60/50) = 29
     check("estimate with the saved options", api.estimate_calls_per_hour(Entry.options), 29)
+    # gas + light + room 1 (on) twice + room 2 (off) every 2 h + token = 6
     check("estimate with nothing picked",
-          api.estimate_calls_per_hour({"car_poll": "off"}), 1 + 1 + 2 + 2 + 1)
+          api.estimate_calls_per_hour({"car_poll": "off"}), 6)
+    api._car_entity_disabled = lambda: True
+    check("a disabled car entity isn't counted", api.estimate_calls_per_hour({"car_poll": "fast"}),
+          api.estimate_calls_per_hour({"car_poll": "off"}))
+    api._car_entity_disabled = lambda: False
+    check("cars every 2 min count 30, not 31", api.estimate_calls_per_hour({"car_poll": "fast"})
+          - api.estimate_calls_per_hour({"car_poll": "off"}), 30)
+    api._car_entity_disabled = disabled
     check("diagnostics carry the counts", "calls" in api.diagnostics_snapshot(), True)
 
     # --- 5. a failed pulse raises -------------------------------------------
@@ -378,6 +398,160 @@ async def main():
     await api.read_due_thermostats()
     check("  ...so the next refusal waits 5 min again (429 too)",
           [d for d, _ in scheduled], [300])
+
+    server["status"] = 200
+    api._hold_until = 0.0
+    api._refusals = 0
+
+    # --- 6. rooms read every 2 h ---------------------------------------------
+    check("a room that is on keeps 30 min", api._thermostat_interval("thermostat/1/room1"), 1800)
+    check("a room that is off is read every 2 h", api._room_quiet("thermostat/1/room2"), True)
+    api.frequent_reads.discard("thermostat/1/room2")
+    check("  ...so its interval is 2 h", api._thermostat_interval("thermostat/1/room2"), 7200)
+    api.duty_cycle.set_preset(1, "duty_cycle")
+    check("a duty room without a room sensor keeps 30 min",
+          api._room_quiet("thermostat/1/room1"), False)
+    api.room_sensors[1] = "sensor.room1"
+    check("a duty room on a room sensor is read every 2 h",
+          api._room_quiet("thermostat/1/room1"), True)
+    del api.room_sensors[1]
+    api.duty_cycle.get_room(1).paused = True
+    check("a paused duty room is read every 2 h", api._room_quiet("thermostat/1/room1"), True)
+    check("the 63 row or a whole read is never quiet", api._room_quiet("gas/1"), False)
+
+    # --- 7. disabled entities are not read ----------------------------------
+    real_er = center.er
+    suffix = "-" + api.get_short_hash("hub")
+    registry = []
+    center.er = types.SimpleNamespace(
+        async_get=lambda hass: None,
+        async_entries_for_config_entry=lambda reg, entry_id: list(registry),
+    )
+    Entry.entry_id = "entry"
+
+    def ent(uid, disabled):
+        return types.SimpleNamespace(unique_id=uid, disabled=disabled)
+
+    check("no entities yet: read", api._read_wanted("gas", 1, None), True)
+    registry[:] = [ent("bestin_gas_1" + suffix, True)]
+    check("every entity disabled: not read", api._read_wanted("gas", 1, None), False)
+    check("  ...logged once", len(cap.of(logging.INFO, "Not reading gas/1")), 1)
+    api._read_wanted("gas", 1, None)
+    check("  ...only once", len(cap.of(logging.INFO, "Not reading gas/1")), 1)
+    seen.clear()
+    api.frequent_reads.clear()
+    api.read_next_try.clear()
+    await api.process_features([{"name": "gas", "quantity": 1}])
+    check("  ...and the regular update leaves it out", seen, [])
+    registry[:] = [ent("bestin_livinglight_1_1" + suffix, True),
+                   ent("bestin_livinglight_1_2" + suffix, False)]
+    check("one light still on: read", api._read_wanted("livinglight", 1, None), True)
+    registry[:] = [ent("bestin_thermostat_1" + suffix, True),
+                   ent("bestin_thermostat_1" + suffix + "_duty", False),
+                   ent("bestin_thermostat_10" + suffix, False)]
+    check("a room with its climate disabled: not read (add-ons and room 10 don't count)",
+          api._read_wanted("thermostat", 1, "room1"), False)
+    registry[:] = [ent("bestin_energy_1_mine_elec" + suffix, True),
+                   ent("bestin_energy_1_today_elec" + suffix, True)]
+    check("every energy sensor disabled: no energy read", api._energy_wanted(), False)
+    registry.clear()
+    center.er = real_er
+
+    # --- 7a. the "Refresh now" button ---------------------------------------
+    started = []
+    Entry.async_create_background_task = staticmethod(
+        lambda hass, coro, name: started.append(asyncio.ensure_future(coro))
+    )
+    saved_reads = (api.other_reads, api.thermostat_reads)
+    api.other_reads, api.thermostat_reads = [], []
+    check("refresh before the device list: not ready", api.start_refresh(), ("refresh_not_ready", 0))
+    api.other_reads = [("livinglight", 1, None), ("gas", 1, None)]
+    api.thermostat_reads = [("thermostat", 1, "room1"), ("thermostat", 1, "room2")]
+    api.skip_reads = {"gas/1"}
+    api.feature_status_retry.clear()
+    seen.clear()
+    api._hold_until = clock.t + 90
+    check("refresh while paused: says how long", api.start_refresh(), ("refresh_paused", 2))
+    check("  ...and starts nothing", started, [])
+    api._hold_until = 0.0
+    for r in ("room1", "room2"):
+        api.thermostat_next[f"thermostat/1/{r}"] = clock.t + 7200
+    check("refresh starts", api.start_refresh(), None)
+    await started[0]
+    check("  ...every room and device once, not the skipped gas", seen, [
+        "/v2/api/features/thermostat/1/apply?unit=room1",
+        "/v2/api/features/thermostat/1/apply?unit=room2",
+        "/v2/api/features/livinglight/1/apply",
+    ])
+    check("  ...and the rooms go back to their own schedule",
+          api.thermostat_next["thermostat/1/room2"] > clock.t, True)
+    clock.t += 61
+    check("again too soon: says how long", api.start_refresh(), ("refresh_too_soon", 4))
+    check("  ...and starts nothing", len(started), 1)
+    clock.t += 240
+    check("after 5 min it works again", api.start_refresh(), None)
+    await started[1]
+    api.other_reads, api.thermostat_reads = saved_reads
+    api.skip_reads = set()
+
+    # --- 7b. devices not to read --------------------------------------------
+    api.skip_reads = {"gas/1"}
+    check("a device picked not to read is skipped", api._read_wanted("gas", 1, None), False)
+    seen.clear()
+    await api.process_features([{"name": "gas", "quantity": 1},
+                                {"name": "livinglight", "quantity": 1}])
+    check("  ...not even in the regular update", seen, ["/v2/api/features/livinglight/1/apply"])
+    api.skip_reads = set()
+    check("  ...and the estimate from the options leaves it out",
+          api.estimate_calls_per_hour({"car_poll": "off", "skip_reads": ["gas/1"]})
+          < api.estimate_calls_per_hour({"car_poll": "off"}), True)
+    api.skip_reads = {"gas/1"}
+    check("diagnostics list it", api.diagnostics_snapshot()["skip_reads"], ["gas/1"])
+    api.skip_reads = set()
+
+    # --- 8. energy once a day -----------------------------------------------
+    from datetime import datetime as dt
+    api.site_energy = 1
+    energy = {"row": 1}
+    reads = []
+
+    async def fake_month():
+        reads.append("month")
+        api._energy_row_seen = str(energy["row"])
+        return True
+
+    async def fake_daily():
+        reads.append("daily")
+
+    async def fake_both():
+        reads.append("hourly")
+
+    api._fetch_v2_energy = fake_month
+    api._fetch_v2_daily_energy = fake_daily
+    api.fetch_v2_energy = fake_both
+    await api.read_energy_on_the_hour(dt(2026, 12, 22, 13, 10))
+    check("hourly mode reads every hour", reads, ["hourly"])
+    api.energy_reads = "daily"
+    reads.clear()
+    await api.read_energy_on_the_hour(dt(2026, 12, 22, 14, 10))
+    check("daily mode skips the other hours", reads, [])
+    await api.read_energy_on_the_hour(dt(2026, 12, 23, 0, 10))
+    check("00:10 reads, and a new row reads the days too", reads, ["month", "daily"])
+    reads.clear()
+    await api.read_energy_on_the_hour(dt(2026, 12, 23, 1, 10))
+    check("  ...and nothing more that day", reads, [])
+    await api.read_energy_on_the_hour(dt(2026, 12, 24, 0, 10))
+    check("the same row as the day before: no daily read", reads, ["month"])
+    await api.read_energy_on_the_hour(dt(2026, 12, 24, 1, 10))
+    check("  ...so it reads again an hour later", reads, ["month", "month"])
+    energy["row"] = 2
+    await api.read_energy_on_the_hour(dt(2026, 12, 24, 2, 10))
+    check("  ...until the row changes", reads, ["month", "month", "month", "daily"])
+    reads.clear()
+    for hour in range(0, 9):
+        await api.read_energy_on_the_hour(dt(2026, 12, 25, hour, 10))
+    check("a row that never changes: 00:10 plus 6 tries", reads, ["month"] * 7)
+    check("  ...then it waits for tomorrow", len(cap.of(logging.INFO, "reading again tomorrow")), 1)
 
     LOGGER.removeHandler(cap)
     await runner.cleanup()

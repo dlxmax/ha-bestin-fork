@@ -115,6 +115,18 @@ CAR_POLL_REGULAR = "regular"
 CAR_POLL_FAST = "fast"
 CAR_POLL_MODES: tuple[str, ...] = (CAR_POLL_OFF, CAR_POLL_REGULAR, CAR_POLL_FAST)
 DEFAULT_CAR_POLL = CAR_POLL_REGULAR
+# 에너지 읽기: 매시 10분 (기본) 이나 하루 한 번 0시 10분. 하루 한 번이면 값이
+# 전날 읽은 것과 같을 때 (서버가 아직 안 올림) 한 시간 뒤 다시 읽어요.
+# Energy reads: at 10 past every hour (default), or once a day at 00:10. Once
+# a day, a reply the same as the previous read (the server hasn't posted yet)
+# is read again an hour later, up to ENERGY_DAILY_RETRIES times.
+CONF_ENERGY_READS = "energy_reads"
+ENERGY_READS_HOURLY = "hourly"
+ENERGY_READS_DAILY = "daily"
+ENERGY_READS_MODES: tuple[str, ...] = (ENERGY_READS_HOURLY, ENERGY_READS_DAILY)
+DEFAULT_ENERGY_READS = ENERGY_READS_HOURLY
+ENERGY_DAILY_HOUR = 0
+ENERGY_DAILY_RETRIES = 6
 CAR_FAST_POLL_SECONDS = 120
 # 한 번에 읽는 기록 수. 2분마다면 적게, 정기 조회면 그 사이 기록을 다 받게.
 # Records per read: few every 2 minutes, enough to cover a regular interval.

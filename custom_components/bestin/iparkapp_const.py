@@ -119,6 +119,12 @@ DEFAULT_V2_SCAN_INTERVAL = 60
 # minutes. Everything else follows the update interval; thermostats are read
 # every 30 min.
 CONF_FREQUENT_READS = "frequent_reads"
+# 2.0 옵션: 읽지 않을 기기 (읽기 키 목록). 시작할 때도 읽지 않고, 자주 읽기에
+# 같이 골라도 이쪽이 이겨요. 응답하지 않아 엔티티가 없는 기기(예: 가스)도 끌 수 있어요.
+# 2.0 option: devices never to read (a list of read keys), not even at
+# startup; it wins over frequent reads. Works for a device that never answers
+# and so has no entity to disable (such as gas).
+CONF_SKIP_READS = "skip_reads"
 CONF_FREQUENT_MINUTES = "frequent_minutes"
 DEFAULT_FREQUENT_MINUTES = 5
 FREQUENT_MINUTES_RANGE = (5, 60)

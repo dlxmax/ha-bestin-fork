@@ -19,7 +19,7 @@ from homeassistant.const import (
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import NEW_SENSOR, UNITE3_VERSION
+from .const import ENERGY_READS_DAILY, NEW_SENSOR, UNITE3_VERSION
 from .device import BestinDevice
 from .hub import BestinHub
 
@@ -282,6 +282,16 @@ class BestinSensor(BestinDevice, SensorEntity):
         super().__init__(device, hub)
         self._key = _lookup_key(self._device_info)
         self._attr_icon = DEVICE_ICON.get(self._key)
+
+    @property
+    def available(self) -> bool:
+        """하루 한 번 읽기에서는 오늘 전기가 없어요 / No electricity today when energy
+        is read once a day: the 00:10 read comes before the server has a row
+        for the new day, so the value would sit at 0 all day."""
+        if (self._key == "energy:todayelec"
+                and getattr(self.hub.api, "energy_reads", None) == ENERGY_READS_DAILY):
+            return False
+        return super().available
 
     @property
     def _no_reading(self) -> bool:

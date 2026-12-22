@@ -1493,6 +1493,18 @@ class DutyCycleController:
             self.upkeep.minutes * 60.0 - self.pulse_for(room),
         )
 
+    def pulses_per_hour(self) -> float:
+        """지금 듀티로 모든 방이 시간당 여는 펄스 수 / How many pulses an hour
+        all rooms make together at their current duty; paused rooms make none."""
+        total = 0.0
+        for st in self.rooms.values():
+            if not self._driving(st):
+                continue
+            rest = self.rest_s(PRESET_PROFILES[st.preset], st.target_duty_pct, st.room)
+            if rest is not None:
+                total += 3600.0 / (self.pulse_for(st.room) + rest)
+        return total
+
     def upkeep_only(self, room: int) -> bool:
         """목표 이상인데 유지 펄스만으로 도는 중 / At or above target, pulsing
         only for slab upkeep."""

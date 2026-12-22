@@ -216,14 +216,18 @@
                     "scan_interval": "스캔 간격 (분) / Scan Interval (minutes)",
                     "car_poll": "차량 입출차 / Car entries",
                     "duty_pulse_order": "펄스 순서 (방 번호, 바닥 배관이 작은 방부터) / Pulse order (rooms, smallest floor coil first)",
+                    "energy_reads": "에너지 읽기 / Energy reads",
                     "frequent_reads": "자주 읽을 기기 / Devices to read often",
-                    "frequent_minutes": "자주 읽기 간격 (분) / Frequent read interval (minutes)"
+                    "frequent_minutes": "자주 읽기 간격 (분) / Frequent read interval (minutes)",
+                    "skip_reads": "읽지 않을 기기 / Devices not to read"
                 },
                 "data_description": {
                     "car_poll": "단지 주차장에 차량이 들어오거나 나갈 때 차량 번호와 함께 이벤트를 보내요. 자동화에 쓰려면 '2분마다'를 고르세요. 정기 조회와 함께 사용하면 이벤트가 스캔 간격만큼 늦게 올 수 있어요. / Fires an event with the plate when a car enters or leaves the complex's car park. Pick every 2 minutes if an automation uses it; with the regular update, events can arrive up to one scan interval late.",
                     "duty_pulse_order": "쉼표로 구분한 방 번호예요. 예: 5,3,4,2,1. 여기에 적은 방들은 동시에 펄스하지 않아요. 한 방이 휴지를 모두 마치면, 휴지가 반 이상 지난 방들이 함께 이 순서대로 하나씩 이어서 펄스해요. 그래서 첫 펄스 이후부터는 분배기에 뜨거운 물이 차 있는 상태에서 밸브가 열려요. 바닥 배관이 가장 작은 방을 맨 앞에 두고, 가장 큰 방을 맨 뒤에 두세요. 빈칸으로 비워 두면 방마다 따로 작동해요. / Room numbers separated by commas, for example 5,3,4,2,1. The listed rooms never pulse together. When one has finished its rest, every listed room at least halfway through its rest pulses with it, one after another in this order, so every pulse after the first opens onto a manifold full of hot water. Put the room with the smallest floor coil first and the biggest last. Leave empty to let each room run on its own.",
-                    "frequent_reads": "나머지 기기는 스캔 간격마다, 온도조절기는 30분마다 읽어요. 여기서 선택한 기기는 간격마다 요청이 추가되는데, 요청이 너무 많으면 서버 관리자가 계정을 차단할 수 있어요. 현재 설정으로는 시간당 약 {calls_per_hour}번 요청해요. 지난 1시간: {calls_last_hour}번. / Everything else is read once per scan interval, and thermostats every 30 minutes. Each device picked here adds one request per interval, and too many requests can get an account blocked by the server's administrators. With the saved settings: about {calls_per_hour} requests an hour; the last hour: {calls_last_hour}.",
-                    "frequent_minutes": "위에서 선택한 기기를 읽는 간격이에요. 5분이면 기기 하나당 시간당 12번씩 요청이 늘어나요. / How often the devices above are read. At 5 minutes, each device adds 12 requests an hour."
+                    "energy_reads": "하루 한 번을 고르면 0시 10분에 읽고, 값이 전날과 같으면 한 시간마다 다시 읽어요 (최대 6번). 이때 오늘 전기 사용량은 '사용할 수 없음'으로 표시돼요. / Once a day reads at 00:10, then hourly while the figures haven't changed (up to 6 times). Electricity today is then unavailable.",
+                    "frequent_reads": "나머지 기기는 스캔 간격마다 읽고, 난방은 방마다 30분마다 읽어요 (꺼진 방과 방 센서를 쓰는 방은 2시간마다). 요청이 너무 많으면 계정이 차단될 수 있어요. 현재 설정으로는 시간당 약 {calls_per_hour}번이고, 지난 1시간에는 {calls_last_hour}번 요청했어요. / Other devices are read every scan interval, heating rooms every 30 minutes (every 2 hours when off or on a room sensor). Too many requests can get the account blocked. With these settings: about {calls_per_hour} requests an hour; the last hour: {calls_last_hour}.",
+                    "frequent_minutes": "위에서 선택한 기기를 읽는 간격이에요. 5분이면 기기 하나당 시간당 12번씩 요청이 늘어나요. / How often the devices above are read. At 5 minutes, each device adds 12 requests an hour.",
+                    "skip_reads": "고른 기기는 시작할 때도 읽지 않아요. 엔티티를 모두 사용 안 함으로 바꾼 기기도 읽지 않아요. / Never read, not even at startup. A device whose entities are all disabled isn't read either."
                 }
             },
             "report": {
@@ -246,6 +250,12 @@
                 "fast": "2분마다 (자동화용) / Every 2 minutes (for automations)"
             }
         },
+        "energy_reads": {
+            "options": {
+                "hourly": "매시간 / Every hour",
+                "daily": "하루 한 번 / Once a day"
+            }
+        },
         "unite3_app": {
             "options": {
                 "bestin": "베스틴스마트홈3.0 / BESTIN Smart Home 3.0",
@@ -254,6 +264,11 @@
         }
     },
     "entity": {
+        "button": {
+            "refresh": {
+                "name": "지금 새로 읽기"
+            }
+        },
         "climate": {
             "thermostat": {
                 "state_attributes": {
@@ -345,6 +360,15 @@
         },
         "away_arm_failed": {
             "message": "외출방범을 설정하지 못했어요. 명령을 보냈는데도 여전히 해제 상태로 나와요. 단지 서버가 명령을 적용하지 못한 것 같으니, 잠시 뒤에 다시 시도해 주세요."
+        },
+        "refresh_paused": {
+            "message": "단지 서버가 요청을 거절해서 읽기를 잠시 멈췄어요. {minutes}분 뒤에 다시 눌러 주세요."
+        },
+        "refresh_too_soon": {
+            "message": "새로 읽은 지 5분이 지나지 않았어요. {minutes}분 뒤에 다시 눌러 주세요."
+        },
+        "refresh_not_ready": {
+            "message": "아직 기기 목록을 읽지 못했어요. 1분 뒤에 다시 눌러 주세요."
         }
     }
 }

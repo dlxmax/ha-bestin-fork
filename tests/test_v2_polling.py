@@ -309,7 +309,7 @@ async def main():
     check("the 63 row is not a room", api.thermostat_ignored, {"3"})
     now = clock.t
     check("heating room due in 30 min", api.thermostat_next["thermostat/1/room1"], now + 1800)
-    check("room that is off due in 30 min", api.thermostat_next["thermostat/1/room2"], now + 1800)
+    check("room that is off due in 2 h", api.thermostat_next["thermostat/1/room2"], now + 7200)
 
     seen.clear()
     await api.process_features(features)
@@ -322,9 +322,8 @@ async def main():
     check("nothing due before 30 min, not even the heating room", seen, [])
     clock.t = now + 1800
     await api.read_due_thermostats()
-    check("30 min: both rooms", seen, [
+    check("30 min: only the heating room", seen, [
         "/v2/api/features/thermostat/1/apply?unit=room1",
-        "/v2/api/features/thermostat/1/apply?unit=room2",
     ])
 
     api.thermostat_step = 1.0

@@ -86,6 +86,12 @@ from .const import (
     CAR_POLL_FAST,
     CAR_POLL_MODES,
     DEFAULT_CAR_POLL,
+    CONF_ENERGY_READS,
+    DEFAULT_ENERGY_READS,
+    ENERGY_DAILY_HOUR,
+    ENERGY_DAILY_RETRIES,
+    ENERGY_READS_DAILY,
+    ENERGY_READS_MODES,
     CAR_FAST_POLL_SECONDS,
     CAR_FAST_LIMIT,
     CAR_REGULAR_LIMIT,
@@ -97,6 +103,7 @@ from .iparkapp_const import (
     ROOM_PROBE_RANGE,
     DEFAULT_V2_SCAN_INTERVAL,
     CONF_FREQUENT_READS,
+    CONF_SKIP_READS,
     CONF_FREQUENT_MINUTES,
     DEFAULT_FREQUENT_MINUTES,
     FREQUENT_MINUTES_RANGE,
@@ -154,6 +161,19 @@ THERMOSTAT_TICK_SECONDS = 60
 # out. Control runs on the room sensors, so reading the wallpad (whole
 # degrees) more often gains almost nothing.
 THERMOSTAT_READ_SECONDS = THERMOSTAT_IDLE_POLL_SECONDS
+
+# 꺼진 방과, 방 센서로 듀티 사이클 중인 방은 2시간에 한 번만 읽어요. 듀티
+# 사이클 방은 끌 때마다 확인 읽기가 있고, HA 에서 바꾼 방은 5분 뒤 읽어요.
+# 월패드에서 바꾼 것은 그만큼 늦게 보일 수 있어요.
+# Rooms that are off, and rooms duty-cycled on a room sensor, are read once
+# every 2 hours. A duty-cycled room gets a check read after every off, and a
+# room changed from HA is read 5 min later; a change made at the wallpad can
+# show up that much later.
+THERMOSTAT_QUIET_SECONDS = 7200
+
+# '지금 새로 읽기' 버튼을 다시 누를 수 있는 간격
+# How soon the "Refresh now" button works again.
+REFRESH_COOLDOWN_SECONDS = 300
 
 # 서버가 이 상태로 거절하면 (토큰, 권한, 너무 많은 요청) 모든 읽기와 명령을
 # 멈추고, 다시 거절할 때마다 더 오래 기다려요 (초). 열린 밸브를 닫는 끄기만
@@ -298,12 +318,20 @@ class CenterAPIv2:
         self.frequent_reads: set[str] = {
             str(key) for key in (options.get(CONF_FREQUENT_READS) or [])
         }
+        # 읽지 않을 기기. 자주 읽기에 같이 골라도 읽지 않아요.
+        # Devices never read; a pick here wins over frequent reads.
+        self.skip_reads: set[str] = {
+            str(key) for key in (options.get(CONF_SKIP_READS) or [])
+        }
+        self.frequent_reads -= self.skip_reads
         self.frequent_s: int = 60 * clamp_frequent_minutes(
             options.get(CONF_FREQUENT_MINUTES, DEFAULT_FREQUENT_MINUTES)
         )
         self.frequent_other: list[tuple[str, int, str | None]] = []
         self.frequent_next: dict[str, float] = {}
         self.frequent_running = False
+        # 새로 읽기 버튼이 다시 되는 시각 / When the refresh button works again.
+        self.refresh_next = 0.0
         # 기기 목록에서 나온 (온도조절기 밖의) 읽기 전부, 옵션과 추정에 써요.
         # Every read from the feature list other than thermostats, for the
         # option and the estimate.
@@ -408,6 +436,19 @@ class CenterAPIv2:
         # storage so a restart never fires the same record twice.
         car_poll = (entry.options or {}).get(CONF_CAR_POLL, DEFAULT_CAR_POLL)
         self.car_poll: str = car_poll if car_poll in CAR_POLL_MODES else DEFAULT_CAR_POLL
+        # 에너지 읽기 방식과, 하루 한 번일 때 전날 읽은 값과 비교할 행.
+        # The energy-read mode and, when once a day, the last row seen (to
+        # tell whether the server has posted since) and the retries left.
+        energy_reads = (entry.options or {}).get(CONF_ENERGY_READS, DEFAULT_ENERGY_READS)
+        self.energy_reads: str = (
+            energy_reads if energy_reads in ENERGY_READS_MODES else DEFAULT_ENERGY_READS
+        )
+        self._energy_row_seen: str | None = None
+        self._energy_pending = False
+        self._energy_tries = 0
+        # 엔티티를 모두 꺼서 읽지 않는 읽기 키 (로그를 한 번만 남기려고).
+        # Read keys skipped because all their entities are disabled (logged once).
+        self.reads_disabled: set[str] = set()
         self.car_last_id: int | None = None
         self.car_reading = False
         # 아직 이벤트로 내지 않은 기록 (엔티티가 꺼내 가요). 저장소에는 마지막
@@ -505,7 +546,7 @@ class CenterAPIv2:
             await self.fetch_site_features()
             # 처음 한 번만 여기서 읽고, 그다음은 매시 10분에 읽어요.
             # Read here once at first; after that, at 10 past each hour.
-            if self.site_energy:
+            if self.site_energy and self._energy_wanted():
                 await self.fetch_v2_energy()
         elif self._lobby_read_pending():
             await self.fetch_lobby_doors()
@@ -738,6 +779,7 @@ class CenterAPIv2:
     def _apply_energy_row(self, row: dict) -> bool:
         """한 달 행을 센서로 / One month's row into the sensors (3.0 too)."""
         self._note_recovered_once("energy", "Energy usage")
+        self._energy_row_seen = json.dumps(row, sort_keys=True, default=str)
         now = datetime.now()
         try:
             same_month = (
@@ -807,12 +849,14 @@ class CenterAPIv2:
     def _car_reads_wanted(self) -> bool:
         """옵션이 끄기가 아니고 엔티티를 비활성화하지 않았으면 참.
         True unless the option is off or the entity is disabled in HA."""
-        if self.car_poll == CAR_POLL_OFF:
-            return False
+        return self.car_poll != CAR_POLL_OFF and not self._car_entity_disabled()
+
+    def _car_entity_disabled(self) -> bool:
+        """차량 엔티티를 HA 에서 껐나 / Is the car entity disabled in HA?"""
         registry = er.async_get(self.hass)
         entity_id = registry.async_get_entity_id("event", DOMAIN, self._car_unique_id())
         entry = registry.async_get(entity_id) if entity_id else None
-        return not (entry and entry.disabled)
+        return bool(entry and entry.disabled)
 
     async def read_cars_fast(self, _now=None) -> None:
         """2분 타이머 / The 2-minute timer."""
@@ -1193,6 +1237,7 @@ class CenterAPIv2:
             "site_features": sorted(self.site_categories or []),
             "lobby_doors": len(self.lobby_doors),
             "reads_backed_off": sorted(self.read_next_try),
+            "reads_disabled": sorted(self.reads_disabled),
             "cars": {
                 "poll": str(self.car_poll),
                 "last_id": self.car_last_id,
@@ -1208,6 +1253,7 @@ class CenterAPIv2:
             "refusal_pause_s": max(0, round(self._hold_until - time.monotonic())),
             "refusals_in_a_row": self._refusals,
             "frequent_reads": sorted(self.frequent_reads),
+            "skip_reads": sorted(self.skip_reads),
             "events": list(self.request_events),
             "devices": len(getattr(self, "devices", {}) or {}),
         }
@@ -1578,16 +1624,33 @@ class CenterAPIv2:
         """이 방을 다음에 읽기까지 (초) / Seconds until this room is read again.
 
         아직 한 번도 안 읽힌 방은 5분 (백오프가 따로 늘려요), 자주 읽기에 고른
-        방은 그 간격, 나머지는 30분이에요.
+        방은 그 간격, 꺼졌거나 방 센서로 듀티 사이클 중인 방은 2시간, 나머지는 30분이에요.
         A room never read yet tries again in 5 min (the backoff stretches
-        that), a room picked for frequent reads uses that interval, and every
-        other room 30 min.
+        that), a room picked for frequent reads uses that interval, a room that
+        is off or duty-cycled on a room sensor 2 hours, and every other 30 min.
         """
         if key not in self.read_ever_ok:
             return THERMOSTAT_POLL_SECONDS
         if key in self.frequent_reads:
             return self.frequent_s
+        if self._room_quiet(key):
+            return THERMOSTAT_QUIET_SECONDS
         return THERMOSTAT_READ_SECONDS
+
+    def _room_quiet(self, key: str) -> bool:
+        """2시간에 한 번 읽어도 되는 방인가 / May this room be read only
+        every 2 hours? True when it is off (a duty-cycle room: paused), or
+        duty-cycled on a room sensor, whose check reads keep it fresh."""
+        room = key.rsplit("/room", 1)[-1] if "/room" in key else ""
+        if not room.isdigit():
+            return False
+        number = int(room)
+        if self.duty_cycle.has_preset(number):
+            st = self.duty_cycle.get_room(number)
+            return bool(st and st.paused) or number in self.room_sensors
+        device = getattr(self, "devices", {}).get(f"{BRAND_PREFIX}_thermostat_{number}")
+        state = device.info.state if device is not None else None
+        return isinstance(state, dict) and state.get(ATTR_HVAC_MODE) == HVACMode.OFF
 
     async def read_due_frequent(self, _now=None) -> None:
         """자주 읽기로 고른 기기 (온도조절기 밖) / The devices picked for
@@ -1602,6 +1665,7 @@ class CenterAPIv2:
                 if (key := self._read_key(*read)) not in self.feature_status_retry
                 and now >= self.frequent_next.get(key, 0.0)
                 and self.read_due(key)
+                and self._read_wanted(*read)
             ]
             for index, read in enumerate(due):
                 if self.holding():
@@ -1612,6 +1676,51 @@ class CenterAPIv2:
                 self.frequent_next[self._read_key(*read)] = time.monotonic() + self.frequent_s
         finally:
             self.frequent_running = False
+
+    @callback
+    def start_refresh(self) -> tuple[str, int] | None:
+        """'지금 새로 읽기' 버튼 / The "Refresh now" button.
+
+        시작했으면 None, 아니면 (이유, 남은 분)이에요. 읽기는 뒤에서 해요.
+        None once started, else (reason, minutes left). The reads run in the
+        background, spaced out like the regular ones.
+        """
+        now = time.monotonic()
+        if self.holding():
+            return "refresh_paused", math.ceil((self._hold_until - now) / 60)
+        if now < self.refresh_next:
+            return "refresh_too_soon", math.ceil((self.refresh_next - now) / 60)
+        if not (self.other_reads or self.thermostat_reads):
+            return "refresh_not_ready", 0
+        self.refresh_next = now + REFRESH_COOLDOWN_SECONDS
+        self.entry.async_create_background_task(
+            self.hass, self._refresh_devices(), "bestin refresh"
+        )
+        return None
+
+    async def _refresh_devices(self) -> None:
+        """기기와 방을 모두 한 번씩 읽어요 / Read every device and room once.
+
+        에너지와 차량은 빼요. 읽지 않기로 한 기기와 백오프 중인 기기도 빼요.
+        Not energy or cars, nor devices set not to be read or backed off.
+        """
+        for key in (self._read_key(*r) for r in self.thermostat_reads):
+            self.thermostat_next[key] = 0.0
+        await self.read_due_thermostats()
+        for read in list(self.other_reads):
+            key = self._read_key(*read)
+            if (
+                key in self.feature_status_retry
+                or not self.read_due(key)
+                or not self._read_wanted(*read)
+            ):
+                continue
+            await asyncio.sleep(READ_GAP_SECONDS)
+            if self.holding():
+                return
+            await self.fetch_feature_status(*read)
+            if key in self.frequent_reads:
+                self.frequent_next[key] = time.monotonic() + self.frequent_s
 
     def frequent_read_choices(self, korean: bool = False) -> dict[str, str]:
         """자주 읽기 옵션의 선택지 (읽기 키 -> 이름) / The frequent-read
@@ -1629,28 +1738,37 @@ class CenterAPIv2:
 
     def estimate_calls_per_hour(self, options: dict[str, Any]) -> int:
         """이 설정이면 시간당 요청 수 (대략) / About how many requests an hour
-        these options make. Duty-cycled rooms count two pulses an hour, each
-        an on, an off and the check read."""
+        these options make. Duty-cycled rooms count the pulses their current
+        duty calls for, each an on, an off and the check read."""
         scan = options.get(CONF_SCAN_INTERVAL, DEFAULT_V2_SCAN_INTERVAL) or DEFAULT_V2_SCAN_INTERVAL
-        frequent = {str(k) for k in (options.get(CONF_FREQUENT_READS) or [])}
+        skip = {str(k) for k in (options.get(CONF_SKIP_READS) or [])}
+        frequent = {str(k) for k in (options.get(CONF_FREQUENT_READS) or [])} - skip
         per_hour_frequent = 60 / clamp_frequent_minutes(
             options.get(CONF_FREQUENT_MINUTES, DEFAULT_FREQUENT_MINUTES)
         )
         car_poll = options.get(CONF_CAR_POLL, DEFAULT_CAR_POLL)
-        others = [self._read_key(*r) for r in self.other_reads]
-        rooms = [self._read_key(*r) for r in self.thermostat_reads]
-        calls = 60 / max(float(scan), 1.0) * (
-            sum(1 for k in others if k not in frequent)
-            + (1 if car_poll != CAR_POLL_OFF else 0)
-        )
+        others = [
+            k for r in self.other_reads
+            if (k := self._read_key(*r)) not in skip and self._read_wanted(*r)
+        ]
+        rooms = [
+            k for r in self.thermostat_reads
+            if (k := self._read_key(*r)) not in skip and self._read_wanted(*r)
+        ]
+        per_hour_scan = 60 / max(float(scan), 1.0)
+        calls = per_hour_scan * sum(1 for k in others if k not in frequent)
+        # 차량 엔티티를 껐으면 읽지 않아요 / A disabled car entity isn't read.
+        if car_poll != CAR_POLL_OFF and not self._car_entity_disabled():
+            calls += 3600 / CAR_FAST_POLL_SECONDS if car_poll == CAR_POLL_FAST else per_hour_scan
         calls += per_hour_frequent * sum(1 for k in [*others, *rooms] if k in frequent)
-        calls += 3600 / THERMOSTAT_READ_SECONDS * sum(1 for k in rooms if k not in frequent)
-        duty_rooms = sum(1 for room in self.duty_cycle.rooms if self.duty_cycle.has_preset(room))
-        calls += duty_rooms * 2 * 3
-        if car_poll == CAR_POLL_FAST:
-            calls += 3600 / CAR_FAST_POLL_SECONDS
-        if self.site_energy:
-            calls += 1
+        calls += sum(
+            3600 / (THERMOSTAT_QUIET_SECONDS if self._room_quiet(k) else THERMOSTAT_READ_SECONDS)
+            for k in rooms if k not in frequent
+        )
+        calls += self.duty_cycle.pulses_per_hour() * 3
+        if self.site_energy and self._energy_wanted():
+            energy = options.get(CONF_ENERGY_READS, DEFAULT_ENERGY_READS)
+            calls += 2 / 24 if energy == ENERGY_READS_DAILY else 2
         calls += 60 / V2_ACCOUNT_REFRESH_MINUTES
         return round(calls)
 
@@ -1839,6 +1957,7 @@ class CenterAPIv2:
         reads = [
             r for r in reads
             if self.read_due(key := self._read_key(*r)) and key not in self.frequent_reads
+            and self._read_wanted(*r)
         ]
         # 한 번에 하나씩, 사이를 두고 읽어요. / One read at a time, spaced out.
         for index, (name, room_id, unit) in enumerate(reads):
@@ -1902,6 +2021,7 @@ class CenterAPIv2:
                 if (key := self._read_key(*read)) not in self.feature_status_retry
                 and now >= self.thermostat_next.get(key, 0.0)
                 and self.read_due(key)
+                and self._read_wanted(*read)
             ]
             for index, read in enumerate(due):
                 if self.holding():
@@ -1921,8 +2041,85 @@ class CenterAPIv2:
         The complex server posts new values about 7 past (the same time as
         on the iPark app route).
         """
-        if self.site_energy and not self.holding():
-            await self.fetch_v2_energy()
+        if not self.site_energy or not self._energy_wanted():
+            return
+        if self.energy_reads != ENERGY_READS_DAILY:
+            if not self.holding():
+                await self.fetch_v2_energy()
+            return
+        # 하루 한 번: 0시 10분에 읽고, 전날 읽은 행과 같으면 (서버가 아직 안
+        # 올림) 한 시간 뒤 다시 읽어요. 일별 기록은 행이 바뀌었을 때만 읽어요.
+        # Once a day: read at 00:10; a row the same as the previous read (the
+        # server hasn't posted yet) is read again an hour later. The daily
+        # rows are read only once the row has changed.
+        if (_now or datetime.now()).hour == ENERGY_DAILY_HOUR:
+            self._energy_pending = True
+            self._energy_tries = 0
+        if not self._energy_pending or self.holding():
+            return
+        before = self._energy_row_seen
+        if await self._fetch_v2_energy() and self._energy_row_seen != before:
+            self._energy_pending = False
+            await self._fetch_v2_daily_energy()
+            return
+        self._energy_tries += 1
+        if self._energy_tries > ENERGY_DAILY_RETRIES:
+            self._energy_pending = False
+            LOGGER.info(
+                "Energy figures still the same as the day before after "
+                f"{ENERGY_DAILY_RETRIES} tries; reading again tomorrow at 00:10"
+            )
+            return
+        LOGGER.debug("Energy figures not posted yet; reading again in an hour")
+
+    def _energy_wanted(self) -> bool:
+        """에너지 엔티티를 모두 껐으면 거짓 / False when every energy entity
+        is disabled."""
+        return self._read_wanted("energy", 1, None)
+
+    def _read_wanted(self, name: str, room_id: int, unit: str | None) -> bool:
+        """이 읽기가 채우는 엔티티를 모두 껐으면 거짓 / False when every
+        entity this read feeds is disabled in HA.
+
+        엔티티가 하나도 없으면 (처음 읽기 전) 참이에요. 다시 켜면 HA 가 항목을
+        다시 불러와서 바로 읽어요.
+        True when there are no entities yet (before the first read). Enabling
+        one again makes HA reload the entry, which reads it at once.
+        """
+        number = unit[4:] if unit and unit.startswith("room") else room_id
+        base = f"{BRAND_PREFIX}_{name}_{number}"
+        key = self._read_key(name, room_id, unit)
+        if key in self.skip_reads:
+            return False
+        try:
+            entries = er.async_entries_for_config_entry(
+                er.async_get(self.hass), self.entry.entry_id
+            )
+        except Exception:  # noqa: BLE001
+            return True
+        hash_suffix = f"-{self.get_short_hash(self.hub_id)}"
+        found = False
+        for entry in entries:
+            uid = entry.unique_id or ""
+            if not uid.startswith(base):
+                continue
+            rest = uid[len(base):]
+            if rest.endswith(hash_suffix):
+                rest = rest[: -len(hash_suffix)]
+            # 다른 번호 (room1 과 room10) 나 딸린 엔티티 (밸브 시간 등) 는 빼요.
+            # Skip other numbers (1 vs 10) and add-on entities (valve time etc.).
+            if (rest and not rest.startswith("_")) or "-" in rest:
+                continue
+            found = True
+            if not entry.disabled:
+                self.reads_disabled.discard(key)
+                return True
+        if not found:
+            return True
+        if key not in self.reads_disabled:
+            self.reads_disabled.add(key)
+            LOGGER.info(f"Not reading {key}: all its entities are disabled")
+        return False
 
     def _track_room_sensors(self) -> None:
         """고른 방 온도 센서를 따라가요 / Follow the mapped room sensors.

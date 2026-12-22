@@ -30,6 +30,7 @@ class _Platform(enum.Enum):
     LIGHT = "light"
     SENSOR = "sensor"
     SWITCH = "switch"
+    TEXT = "text"
     TIME = "time"
     BUTTON = "button"
     EVENT = "event"
@@ -71,6 +72,11 @@ class _SensorEntity:
 class _BestinDevice:
     def __init__(self, device, hub):
         self._device_info = device.info
+        self.hub = hub
+
+    @property
+    def available(self):
+        return self.hub.available
 
 
 for name in (
@@ -178,6 +184,26 @@ for sub_id, meter in (
 info = types.SimpleNamespace(device_type="light:dcvalue", device_id="bestin_light_1_dcvalue")
 entity = sensor.BestinSensor(types.SimpleNamespace(info=info), None)
 check("other sensors keep their icon", entity._attr_icon, "mdi:flash")
+
+# 하루 한 번 읽기에서는 오늘 전기만 사용할 수 없음 / Read once a day, only
+# electricity today is unavailable.
+def available(device_type, energy_reads):
+    info = types.SimpleNamespace(
+        device_type=device_type, device_id=f"bestin_energy_1_{device_type}"
+    )
+    hub = types.SimpleNamespace(
+        available=True, api=types.SimpleNamespace(energy_reads=energy_reads)
+    )
+    return sensor.BestinSensor(types.SimpleNamespace(info=info), hub).available
+
+
+check("daily: electricity today unavailable", available("energy:todayelec", "daily"), False)
+check("hourly: electricity today available", available("energy:todayelec", "hourly"), True)
+check("daily: this month's electricity available", available("energy:mineelec", "daily"), True)
+hub = types.SimpleNamespace(available=True, api=types.SimpleNamespace())
+info = types.SimpleNamespace(device_type="energy:todayelec", device_id="x")
+check("route without the option: available",
+      sensor.BestinSensor(types.SimpleNamespace(info=info), hub).available, True)
 
 with open(f"{REPO}/icons.json", encoding="utf-8") as f:
     thermostat = json.load(f)["entity"]["climate"]["thermostat"]

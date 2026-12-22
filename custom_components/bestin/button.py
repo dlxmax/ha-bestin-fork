@@ -4,6 +4,9 @@
 v1.4.36 까지 엘리베이터는 스위치였어요.
 Lobby doors and elevator calls happen once per press, so they are buttons.
 Up to v1.4.36 the elevator calls were switches.
+
+2.0 에는 기기를 바로 한 번씩 읽는 '지금 새로 읽기' 버튼도 있어요.
+2.0 also has a "Refresh now" button that reads the devices once, at once.
 """
 
 from __future__ import annotations
@@ -15,10 +18,12 @@ from homeassistant.components.button import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import NEW_BUTTON
+from .const import DOMAIN, NEW_BUTTON, SMART_HOME_2
 from .device import BestinDevice
 from .hub import BestinHub
 
@@ -58,6 +63,32 @@ async def async_setup_entry(
         )
     )
     async_add_button()
+    if getattr(hub.api, "version", None) == SMART_HOME_2:
+        async_add_entities([RefreshButton(hub)])
+
+
+class RefreshButton(ButtonEntity):
+    """기기를 지금 한 번씩 읽어요 / Reads the devices once, now."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "refresh"
+
+    def __init__(self, hub: BestinHub) -> None:
+        """Attach to the hub device."""
+        self.hub = hub
+        self._attr_unique_id = f"{hub.hub_id}_refresh"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, str(hub.hub_id))})
+
+    async def async_press(self) -> None:
+        """Start the reads, or say why not."""
+        if (refused := self.hub.api.start_refresh()) is not None:
+            reason, minutes = refused
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key=reason,
+                translation_placeholders={"minutes": str(minutes)},
+            )
 
 
 class BestinButton(BestinDevice, ButtonEntity):
