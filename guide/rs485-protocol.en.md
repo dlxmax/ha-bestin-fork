@@ -149,7 +149,52 @@ The poll `D1 … 02` is answered by a 48-byte `82`. Each meter has a 4-byte tota
 
 ## 4. Other gateway shapes
 
-The integration also has light and outlet code for the `Gen2` (headers `30`–`3F`) and `AIO` (headers `50`–`5F`, `17`) shapes. They do not appear on this wallpad, so they are not described here; the code (`parse_state_gen2`, `parse_state_aio` in `controller.py`) is the reference.
+The integration also has light and outlet code for the `Gen2` (headers `30`–`3F`) and `AIO` (headers `50`–`5F`, `17`) shapes. Neither appears on the wallpad above. For AIO the code (`parse_state_aio` in `controller.py`) is the reference; Gen2 is described below from another household's capture.
+
+### Gen2 lights and outlets (`30`–`3F`, variable length)
+
+Seen in the household that recorded the [dimming sample](./dimming_packet_dump.txt). The header's low nibble is the room (`31` = room 1, `3F` = room 15). Checksum and request/reply rules are as in section 2.
+
+The poll is 6 bytes with no room byte: `02 3N 06 11 <seq> <checksum>`.
+
+The reply (command `91`) is a 17-byte head, then light records (13 bytes each), outlet records (14 bytes each) and a 1-byte checksum. Byte 11 is the outlet record count. Byte 10 does not always match the light record count (`41` in rooms with two light records), so the light count comes from the length: `(length − 18 − 14 × outlets) ÷ 13`. In the sample, replies were 58, 59, 72, 99 or 137 bytes depending on the room.
+
+A record's first byte is its device number. A number with bit `80` set is an empty slot (`81`, `83`, …) with all other bytes 0. Numbers can skip: room 2's lights are `01` and `05`. The integration numbers entities `number − 1` and sends commands to the same number.
+
+Light record (13 bytes):
+
+| Byte | Meaning |
+|---|---|
+| 0 | device number |
+| 1 | `01` on, `02` off |
+| 2 | brightness 0–100 (steps of 10 in the sample); 0 makes the integration treat it as an on/off light |
+| 3 | color temperature 0–100 (steps of 10 in the sample); the integration maps it to 3000–5700 K |
+| 9–10 | `dcvalue` × 10 (meaning unconfirmed) |
+| 4–8, 11–12 | unknown |
+
+Outlet record (14 bytes):
+
+| Byte | Meaning |
+|---|---|
+| 0 | device number |
+| 1 | bit 0 on, bit 4 standby cut (`21` on, `22` off in the sample) |
+| 7–8 | cut-off threshold × 10 |
+| 9–10 | power consumption × 10 |
+| 2–6, 11–13 | unknown |
+
+```
+poll  : 02 34 06 11 15 32
+reply : 02 34 3b 91 15 00 01 86 12 c7 01 02 01 90 00 15 c9    head, byte 11 = 2 outlets
+        01 01 64 64 12 cb 00 00 00 01 79 ff ff                light 1: on, brightness 100, color temp 100
+        81 12 00 00 00 00 00 00 00 00 00 00 00 00             empty slot
+        02 21 00 a4 00 01 be 00 64 00 1a 00 0e ad             outlet 2: on, threshold 10.0, power 2.6
+        55                                                    checksum
+```
+
+The sample has no control frames; these are what the integration sends.
+
+- **Light** (14 bytes, command `21`): `02 3N 0E 21 <seq> 01 00 <number> <01 on / 02 off> FF FF 00 FF <checksum>`. For brightness, byte 8 is `FF` (leave on/off as it is) and byte 9 holds the value; color temperature goes in byte 10. One command carries one value, so changing brightness and color temperature together takes two commands. A brightness command does not turn an off light on, so the integration sends an on command first.
+- **Outlet** (9 bytes, command `22`): `02 3N 09 22 <seq> 01 <number> <01 on / 02 off> <checksum>`. Standby cut puts `10` (on) or `20` (off) in byte 7.
 
 ## 5. Frame list
 
