@@ -111,18 +111,38 @@
             },
             "unite3": {
                 "title": "BESTIN 3.0 / 아이파크홈",
-                "description": "Signs in the way the official tablet app does, so the phone app stays logged in. Home Assistant takes this account's tablet slot. Enter the ID and password of the 베스틴스마트홈3.0 or 아이파크홈 app. This connection is new (alpha).{report}",
+                "description": "Signs in the way the official app does. Pick the app you use. The next screen lists the complexes on the 3.0 server. This connection is new (alpha).{report}",
                 "data": {
-                    "app": "App",
+                    "app": "App"
+                }
+            },
+            "unite3_site": {
+                "title": "Apartment complex",
+                "description": "Pick your complex. The server decides for each complex how Home Assistant can sign in, so this list was just fetched from it.{report}",
+                "data": {
+                    "site": "Apartment complex"
+                }
+            },
+            "unite3_login": {
+                "title": "Sign in",
+                "description": "Enter the ID and password you use in the app. Home Assistant signs in the way the tablet app does and takes this account's tablet slot, so your phone app stays logged in.{report}",
+                "data": {
+                    "username": "ID",
+                    "password": "Password"
+                }
+            },
+            "unite3_phone": {
+                "title": "Phone-style sign-in",
+                "description": "Your complex ({site}) doesn't allow tablet login, so Home Assistant signs in the way the phone app does. The 3.0 server keeps only one phone login per account, so entering the ID you use on your phone would log that phone app out.\n\nThe 3.0 app signs people up with an identity check, so each person can have only one ID. To keep your phone app signed in, ask a household member who doesn't use the app to sign up in their own name, then enter that ID here. If the ID isn't registered to your home yet, the next screen registers it at your wallpad.{report}",
+                "data": {
                     "username": "ID",
                     "password": "Password"
                 }
             },
             "unite3_register": {
-                "title": "Register the tablet",
-                "description": "This account has no tablet registered yet. Register Home Assistant once:\n1. On the wallpad, open 설정 > 모바일 기기등록 and press 등록 (+).\n2. Pick your complex, enter your dong and ho, then submit. The wallpad shows a 6-digit code.{report}",
+                "title": "Register Home Assistant",
+                "description": "Home Assistant isn't registered for this account yet. Register it once:\n1. On the wallpad, open 설정 > 모바일 기기등록 and press 등록 (+).\n2. Enter your dong and ho, then submit. The wallpad shows a 6-digit code.{report}",
                 "data": {
-                    "site": "Apartment complex",
                     "dong": "Dong (building)",
                     "ho": "Ho (unit)"
                 },
@@ -137,11 +157,30 @@
                 "data": {
                     "code": "Code on the wallpad"
                 }
+            },
+            "reconfigure": {
+                "title": "Change the ID and password",
+                "description": "Enter the ID and password for {title}. Devices, entities, options and history stay as they are. The new login has to reach the same home.{report}",
+                "data": {
+                    "username": "ID",
+                    "password": "Password"
+                }
+            },
+            "reauth_confirm": {
+                "title": "Log in again",
+                "description": "The login for {title} was refused. If you changed the password in the app, enter the new one here.{report}",
+                "data": {
+                    "username": "ID",
+                    "password": "Password"
+                }
             }
         },
         "abort": {
             "single_instance_allowed": "Only a single configuration is allowed.",
-            "already_configured": "This home is already set up."
+            "already_configured": "This home is already set up.",
+            "no_login": "This connection doesn't use an ID and password.",
+            "reconfigure_successful": "Login updated.",
+            "reauth_successful": "Login updated."
         },
         "error": {
             "connect_failed": "Connection failed.",
@@ -153,7 +192,10 @@
             "registration_failed": "Registration failed. {err}",
             "verify_failed": "The code was not accepted. {err}",
             "connect_failed_detail": "Could not reach the 3.0 server. {err}",
-            "unite3_already_registered": "A tablet is already registered for this home. Nothing was reset. Delete the other tablet in the wallpad's mobile device list (설정 > 모바일 기기등록), then try again."
+            "unite3_already_registered": "The server says one is already registered for this home. Nothing was reset. Check the wallpad's mobile device list (설정 > 모바일 기기등록), delete the old tablet or the old HA entry, then try again.",
+            "other_home": "This account belongs to a different home ({err}). Add it as a new entry instead.",
+            "unite3_not_registered": "This home has no registration for this connection (tablet or phone). Add it as a new entry to register it at the wallpad.",
+            "unite3_sites_failed": "Could not get the complex list from the 3.0 server ({err}). Submit again to retry."
         }
     },
     "options": {

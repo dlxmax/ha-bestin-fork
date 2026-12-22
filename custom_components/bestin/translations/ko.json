@@ -111,18 +111,38 @@
             },
             "unite3": {
                 "title": "베스틴 3.0 / 아이파크홈 / BESTIN 3.0 / 아이파크홈",
-                "description": "공식 태블릿 앱과 같은 방식으로 로그인하므로 휴대폰 앱은 로그아웃되지 않아요. 이 계정의 태블릿 자리는 Home Assistant가 사용해요. 베스틴스마트홈3.0 또는 아이파크홈 앱의 아이디와 비밀번호를 입력해 주세요. 새로 추가된 연결 방식(알파)이에요.\n\nSigns in the way the official tablet app does, so the phone app stays logged in. Home Assistant takes this account's tablet slot. Enter the ID and password of the 베스틴스마트홈3.0 or 아이파크홈 app. This connection is new (alpha).{report}",
+                "description": "공식 앱과 같은 방식으로 로그인해요. 사용하시는 앱을 선택해 주세요. 다음 화면에서 3.0 서버에 있는 단지 목록을 보여 드려요. 새로 추가된 연결 방식(알파)이에요.\n\nSigns in the way the official app does. Pick the app you use. The next screen lists the complexes on the 3.0 server. This connection is new (alpha).{report}",
                 "data": {
-                    "app": "앱 / App",
+                    "app": "앱 / App"
+                }
+            },
+            "unite3_site": {
+                "title": "단지 / Apartment complex",
+                "description": "우리 단지를 선택해 주세요. Home Assistant가 어떤 방식으로 로그인할 수 있는지는 단지마다 서버가 정하기 때문에, 이 목록은 지금 서버에서 바로 받아 왔어요.\n\nPick your complex. The server decides for each complex how Home Assistant can sign in, so this list was just fetched from it.{report}",
+                "data": {
+                    "site": "단지 / Apartment complex"
+                }
+            },
+            "unite3_login": {
+                "title": "로그인 / Sign in",
+                "description": "앱에서 쓰시는 아이디와 비밀번호를 입력해 주세요. Home Assistant는 태블릿 앱과 같은 방식으로 로그인해서 계정의 태블릿 자리를 사용해요. 그래서 휴대폰 앱은 로그아웃되지 않아요.\n\nEnter the ID and password you use in the app. Home Assistant signs in the way the tablet app does and takes this account's tablet slot, so your phone app stays logged in.{report}",
+                "data": {
+                    "username": "아이디 / ID",
+                    "password": "비밀번호 / Password"
+                }
+            },
+            "unite3_phone": {
+                "title": "휴대폰 방식 로그인 / Phone-style sign-in",
+                "description": "이 단지({site})는 태블릿 로그인을 허용하지 않기 때문에, Home Assistant가 휴대폰 앱과 같은 방식으로 로그인해요. 3.0 서버는 계정마다 휴대폰 로그인을 하나만 유지해요. 그래서 휴대폰에서 쓰는 아이디를 입력하면 그 휴대폰 앱이 로그아웃돼요.\n\n3.0 앱은 본인인증을 거쳐 가입하기 때문에 한 사람이 아이디를 하나만 만들 수 있어요. 휴대폰 앱을 계속 쓰려면, 앱을 쓰지 않는 가족에게 본인 이름으로 가입해 달라고 부탁한 뒤 그 아이디를 입력해 주세요. 아직 우리 집에 등록되지 않은 아이디라면 다음 화면에서 월패드에 등록할 수 있어요.\n\nYour complex ({site}) doesn't allow tablet login, so Home Assistant signs in the way the phone app does. The 3.0 server keeps only one phone login per account, so entering the ID you use on your phone would log that phone app out.\n\nThe 3.0 app signs people up with an identity check, so each person can have only one ID. To keep your phone app signed in, ask a household member who doesn't use the app to sign up in their own name, then enter that ID here. If the ID isn't registered to your home yet, the next screen registers it at your wallpad.{report}",
+                "data": {
                     "username": "아이디 / ID",
                     "password": "비밀번호 / Password"
                 }
             },
             "unite3_register": {
-                "title": "태블릿 등록 / Register the tablet",
-                "description": "이 계정에는 아직 등록된 태블릿이 없어요. Home Assistant를 한 번만 등록하면 돼요.\n1. 월패드에서 설정 > 모바일 기기등록으로 들어가 등록(+)을 눌러 주세요.\n2. 단지를 선택하고 동과 호수를 입력한 뒤 제출해 주세요. 월패드에 6자리 번호가 표시돼요.\n\nThis account has no tablet registered yet. Register Home Assistant once:\n1. On the wallpad, open 설정 > 모바일 기기등록 and press 등록 (+).\n2. Pick your complex, enter your dong and ho, then submit. The wallpad shows a 6-digit code.{report}",
+                "title": "Home Assistant 등록 / Register Home Assistant",
+                "description": "이 계정에는 아직 Home Assistant가 등록되어 있지 않아요. 한 번만 등록하면 돼요.\n1. 월패드에서 설정 > 모바일 기기등록으로 들어가 등록(+)을 눌러 주세요.\n2. 동과 호수를 입력한 뒤 제출해 주세요. 월패드에 6자리 번호가 표시돼요.\n\nHome Assistant isn't registered for this account yet. Register it once:\n1. On the wallpad, open 설정 > 모바일 기기등록 and press 등록 (+).\n2. Enter your dong and ho, then submit. The wallpad shows a 6-digit code.{report}",
                 "data": {
-                    "site": "단지 / Apartment complex",
                     "dong": "동 / Dong (building)",
                     "ho": "호수 / Ho (unit)"
                 },
@@ -137,11 +157,30 @@
                 "data": {
                     "code": "월패드 번호 / Code on the wallpad"
                 }
+            },
+            "reconfigure": {
+                "title": "아이디와 비밀번호 바꾸기 / Change the ID and password",
+                "description": "{title}의 아이디와 비밀번호를 입력해 주세요. 기기, 엔티티, 옵션, 기록은 그대로 남아요. 새 로그인도 같은 세대여야 해요.\n\nEnter the ID and password for {title}. Devices, entities, options and history stay as they are. The new login has to reach the same home.{report}",
+                "data": {
+                    "username": "아이디 / ID",
+                    "password": "비밀번호 / Password"
+                }
+            },
+            "reauth_confirm": {
+                "title": "다시 로그인 / Log in again",
+                "description": "{title} 로그인이 거절됐어요. 앱에서 비밀번호를 바꿨다면 새 비밀번호를 입력해 주세요.\n\nThe login for {title} was refused. If you changed the password in the app, enter the new one here.{report}",
+                "data": {
+                    "username": "아이디 / ID",
+                    "password": "비밀번호 / Password"
+                }
             }
         },
         "abort": {
             "single_instance_allowed": "하나만 설정할 수 있어요. / Only a single configuration is allowed.",
-            "already_configured": "이미 설정된 세대예요. / This home is already set up."
+            "already_configured": "이미 설정된 세대예요. / This home is already set up.",
+            "no_login": "이 연결은 아이디와 비밀번호를 쓰지 않아요. / This connection doesn't use an ID and password.",
+            "reconfigure_successful": "로그인 정보를 바꿨어요. / Login updated.",
+            "reauth_successful": "로그인 정보를 바꿨어요. / Login updated."
         },
         "error": {
             "connect_failed": "연결하지 못했어요. / Connection failed.",
@@ -153,7 +192,10 @@
             "registration_failed": "등록하지 못했어요. {err} / Registration failed. {err}",
             "verify_failed": "번호가 올바르지 않아요. {err} / The code was not accepted. {err}",
             "connect_failed_detail": "3.0 서버에 연결하지 못했어요. {err} / Could not reach the 3.0 server. {err}",
-            "unite3_already_registered": "이 세대에는 이미 태블릿이 등록되어 있어요. 아무것도 초기화하지 않았어요. 월패드의 모바일 기기 목록(설정 > 모바일 기기등록)에서 기존 태블릿을 삭제한 뒤 다시 시도해 주세요. / A tablet is already registered for this home. Nothing was reset. Delete the other tablet in the wallpad's mobile device list (설정 > 모바일 기기등록), then try again."
+            "unite3_already_registered": "이 세대에는 이미 등록된 기기가 있다고 서버가 답했어요. 아무것도 초기화하지 않았어요. 월패드의 모바일 기기 목록(설정 > 모바일 기기등록)에서 기존 태블릿이나 예전에 등록한 HA를 삭제한 뒤 다시 시도해 주세요. / The server says one is already registered for this home. Nothing was reset. Check the wallpad's mobile device list (설정 > 모바일 기기등록), delete the old tablet or the old HA entry, then try again.",
+            "other_home": "다른 세대의 계정이에요 ({err}). 새 항목으로 추가해 주세요. / This account belongs to a different home ({err}). Add it as a new entry instead.",
+            "unite3_not_registered": "이 세대에는 이 연결 방식(태블릿 또는 휴대폰)으로 등록된 기기가 없어요. 새 항목으로 추가하면 월패드에서 등록할 수 있어요. / This home has no registration for this connection (tablet or phone). Add it as a new entry to register it at the wallpad.",
+            "unite3_sites_failed": "3.0 서버에서 단지 목록을 받아 오지 못했어요({err}). 다시 제출하면 한 번 더 시도해요. / Could not get the complex list from the 3.0 server ({err}). Submit again to retry."
         }
     },
     "options": {

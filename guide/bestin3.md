@@ -3,37 +3,45 @@
 > 알파 버전이에요. 아직 실제 단지에서 확인 중이에요. 문제가 있으면 진단 정보를 받아 이슈에 올려 주세요.  
 > *This is an alpha. It is still being checked in a real complex. If something goes wrong, download the diagnostics and attach them to an issue.*
 
-이 옵션은 베스틴스마트홈3.0 앱이나 아이파크홈 앱을 쓰는 단지용이에요. 공식 태블릿 앱과 같은 방식으로 HDC 3.0 서버에 로그인해요. 기기 변화는 MQTT로 바로 받아요.  
-*This option is for complexes that use the 베스틴스마트홈3.0 app or the 아이파크홈 app. It signs in to the HDC 3.0 server the way the official tablet app does, and receives device changes right away over MQTT.*
+이 옵션은 베스틴스마트홈3.0 앱이나 아이파크홈 앱을 쓰는 단지용이에요. 공식 앱과 같은 방식으로 HDC 3.0 서버에 로그인해요. 기기 변화는 MQTT로 바로 받아요.  
+*This option is for complexes that use the 베스틴스마트홈3.0 app or the 아이파크홈 app. It signs in to the HDC 3.0 server the way the official apps do, and receives device changes right away over MQTT.*
 
-## 휴대폰 앱과 함께 쓰기 / Using it alongside the phone app
+## 태블릿 방식과 휴대폰 방식 / Tablet or phone
 
-3.0 서버는 계정마다 휴대폰 로그인을 하나만 유지해요. 그래서 Home Assistant는 휴대폰이 아니라 태블릿으로 로그인해요. 휴대폰 앱은 그대로 로그인된 상태로 남아요. 대신 이 계정의 태블릿 자리는 Home Assistant가 써요. 설정 중에 이미 태블릿이 등록되어 있다는 오류가 발생하면, 월패드의 **설정 > 모바일 기기등록**에서 해당 태블릿을 먼저 삭제하세요.  
-*The 3.0 server keeps one phone login per account, so Home Assistant signs in as a tablet, not a phone. The phone app stays logged in. In exchange, Home Assistant takes this account's tablet slot. If setup says a tablet is already registered, delete that tablet on the wallpad first (**설정 > 모바일 기기등록**).*
+3.0 서버는 계정마다 휴대폰 로그인을 하나만 유지해요. 그래서 Home Assistant는 할 수 있으면 태블릿 방식으로 로그인해요. 공식 태블릿 앱처럼 로그인해서 이 계정의 태블릿 자리를 쓰기 때문에, 휴대폰 앱은 로그인된 상태로 남아요.  
+*The 3.0 server keeps one phone login per account, so Home Assistant signs in the tablet way where it can. It signs in the way the official tablet app does and takes this account's tablet slot, so the phone app stays logged in.*
+
+다만 서버가 태블릿 로그인을 허용하는 단지는 많지 않아요. 그 밖의 단지에서는 Home Assistant가 휴대폰 앱처럼 로그인하기 때문에, 같은 아이디로 로그인한 휴대폰 앱은 로그아웃돼요. 3.0 앱은 본인인증을 거쳐 가입하기 때문에 한 사람이 아이디를 하나만 만들 수 있어요. 그래서 휴대폰 앱을 계속 쓰려면, 앱을 쓰지 않는 가족이 본인 이름으로 가입한 아이디로 설정해야 해요. 그 아이디는 아래 2단계에서 월패드 번호로 우리 집에 연결돼요.  
+*The server allows tablet login at only a few complexes, though. Everywhere else Home Assistant signs in the way the phone app does, so a phone app signed in with the same ID gets logged out. The 3.0 app signs people up with an identity check, so each person can have only one ID. To keep your phone app signed in, set it up with an ID that a household member who doesn't use the app signed up for in their own name. Step 2 below links that ID to your home with the wallpad's code.*
+
+어느 방식을 쓸지는 직접 고르지 않아요. 설정할 때 Home Assistant가 서버에서 단지 목록을 받아 와서, 고른 단지에 맞는 방식을 정해요. 서버가 목록을 바꾸면 다음 설정부터 바로 반영돼요.  
+*You don't pick the route yourself. At setup, Home Assistant fetches the complex lists from the server and picks the route for your complex. When the server changes its lists, the next setup follows them.*
 
 ## 1단계: 로그인 / Step 1: Log in
 
 1. **기기 및 서비스 → 통합구성요소 추가하기**에서 **BESTIN**을 검색하세요.  
    ***Devices & Services → Add Integration → search for `BESTIN`.***
-2. **베스틴 3.0 / 아이파크홈 앱**을 고르세요.  
-   *Pick **BESTIN 3.0 / 아이파크홈 app**.*
-3. 쓰는 앱(베스틴스마트홈3.0 또는 아이파크홈)을 고르고 앱의 아이디와 비밀번호를 입력하세요.  
-   *Pick the app you use (베스틴스마트홈3.0 or 아이파크홈) and enter that app's ID and password.*
+2. **베스틴 3.0 / 아이파크홈 앱**을 고르고, 쓰는 앱을 고르세요.  
+   *Pick **BESTIN 3.0 / 아이파크홈 app**, then the app you use.*
+3. 목록에서 우리 단지를 고르세요.  
+   *Pick your complex from the list.*
+4. 아이디와 비밀번호를 입력하세요. 휴대폰 방식 단지라면 **휴대폰 방식 로그인** 화면이 나와요. 이때는 휴대폰에서 쓰는 아이디 말고, 앱을 쓰지 않는 가족의 아이디를 입력하세요.  
+   *Enter the ID and password. At a phone-route complex, the **Phone-style sign-in** screen appears instead. There, enter the ID of a household member who doesn't use the app, not the one on your phone.*
 
-이미 태블릿으로 등록된 계정이면 여기서 바로 끝나요.  
-*If the account already has this tablet registered, setup ends here.*
+이미 등록된 아이디라면 여기서 바로 끝나요.  
+*If the ID is already registered, setup ends here.*
 
-## 2단계: 태블릿 등록 (처음 한 번만) / Step 2: Register the tablet (once)
+## 2단계: 등록 (처음 한 번만) / Step 2: Register (once)
 
 1. 월패드에서 **설정 > 모바일 기기등록**으로 들어가 **등록(+)**을 누르세요.  
    *On the wallpad, open **설정 > 모바일 기기등록** and press **등록 (+)**.*
-2. Home Assistant에서 단지를 고르고 동과 호수를 입력하세요. 월패드에 6자리 번호가 표시돼요.  
-   *In Home Assistant, pick your complex and enter your dong and ho. The wallpad shows a 6-digit code.*
+2. Home Assistant에 동과 호수를 입력하세요. 월패드에 6자리 번호가 표시돼요.  
+   *Enter your dong and ho in Home Assistant. The wallpad shows a 6-digit code.*
 3. 그 번호를 Home Assistant에 입력하세요.  
    *Enter that code in Home Assistant.*
 
-월패드의 기기 목록에는 "HA"라는 이름으로 표시돼요. Home Assistant는 다른 태블릿의 등록을 초기화하지 않아요.  
-*It appears as "HA" in the wallpad's device list. Home Assistant never resets another tablet's registration.*
+월패드의 기기 목록에는 "HA"라는 이름으로 표시돼요. Home Assistant는 다른 기기의 등록을 초기화하지 않아요. 이미 등록된 기기가 있다는 오류가 발생하면, 월패드의 **설정 > 모바일 기기등록**에서 예전 태블릿이나 예전에 등록한 HA를 먼저 삭제하세요.  
+*It appears as "HA" in the wallpad's device list. Home Assistant never resets another device's registration. If setup says one is already registered, delete the old tablet or old HA entry on the wallpad first (**설정 > 모바일 기기등록**).*
 
 ## 지원하는 기기 / Supported devices
 
@@ -52,7 +60,7 @@
 | 각방 환기 / Multi-room ventilation | 전체 켜기, 끄기, 약, 중, 강. 방마다 켜기, 끄기. / Whole system on, off, low, mid, high; each room on, off. |
 | 공동현관 / Lobby doors | 문 열기 / Open |
 
-전동커튼, 전동루버, 공동현관은 휴대폰 앱에만 있는 기능이에요. 태블릿으로 로그인한 Home Assistant에서도 서버가 받아 주는지는 아직 확인 중이에요. 거절되면 로그에 남아요.  
+전동커튼, 전동루버, 공동현관은 휴대폰 앱에만 있는 기능이에요. 태블릿 방식으로 로그인한 Home Assistant에서도 서버가 받아 주는지는 아직 확인 중이에요. 거절되면 로그에 남아요.  
 *Curtains, the louver and lobby doors exist only in the phone app. Whether the server accepts them from Home Assistant's tablet login is still being checked. A refusal shows in the log.*
 
 아직 안 되는 기능: 에너지 사용량, 입출차, 도어락, 외출 모드 설정.  
@@ -62,7 +70,7 @@
 
 - **원격 제어가 거절돼요:** 월패드에서 원격 제어가 허용되어 있는지 확인하세요.  
   ***Remote control is refused:** check that the wallpad allows remote control.*
-- **"the tablet registration is gone" 오류:** 월패드에서 등록이 삭제됐어요. 통합구성요소를 지우고 다시 추가하세요.  
-  ***"the tablet registration is gone" error:** the registration was deleted on the wallpad. Remove the integration entry and add it again.*
+- **"the HA registration is gone" 오류:** 월패드에서 등록이 삭제됐어요. 통합구성요소를 지우고 다시 추가하세요.  
+  ***"the HA registration is gone" error:** the registration was deleted on the wallpad. Remove the integration entry and add it again.*
 - **진단 정보:** 통합구성요소 메뉴에서 **진단 정보 다운로드**를 누르세요. 아이디, 비밀번호, 토큰은 가려져요.  
   ***Diagnostics:** use **Download diagnostics** in the integration's menu. The ID, password and tokens are redacted.*

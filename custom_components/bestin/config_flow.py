@@ -745,24 +745,118 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     # ------------------------------------------------------------------
-    # 베스틴 3.0 / 아이파크홈 앱 (unite3.py): 태블릿으로 로그인해요. 처음에는
-    # 월패드의 6자리 번호로 태블릿을 한 번 등록해요.
-    # BESTIN 3.0 / 아이파크홈 app (unite3.py): signs in as the tablet app.
-    # The first time, the tablet is registered once with the wallpad's code.
+    # 베스틴 3.0 / 아이파크홈 앱 (unite3.py): 앱과 단지를 먼저 고르고, 서버의
+    # 단지 목록으로 태블릿 방식과 휴대폰 방식을 정해요. 처음에는 월패드의
+    # 6자리 번호로 한 번 등록해요.
+    # BESTIN 3.0 / 아이파크홈 app (unite3.py): the app and complex come first,
+    # and the server's complex lists pick the route: tablet where the server
+    # offers it, phone everywhere else. The first time, HA is registered once
+    # with the wallpad's code.
     # ------------------------------------------------------------------
 
     async def async_step_unite3(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """앱과 아이디, 비밀번호 / The app, ID and password."""
+        """앱 / The app."""
+        if user_input is not None:
+            self._unite3 = {"app": user_input["app"]}
+            return await self.async_step_unite3_site()
+        return self.async_show_form(
+            step_id="unite3",
+            data_schema=vol.Schema({
+                vol.Required("app", default="bestin"): selector({
+                    "select": {
+                        "options": [k for k, p in PADS.items() if p.role == "TABLET"],
+                        "translation_key": "unite3_app",
+                        "mode": "list",
+                    }
+                }),
+            }),
+            description_placeholders={"err": "", "report": ""},
+        )
+
+    async def _unite3_sites(self, app: str) -> dict[str, tuple[str, dict]]:
+        """Both complex lists, fetched at setup because the server changes them.
+
+        Code -> (profile, complex). A complex on both lists takes the tablet
+        route, which leaves the account's phone login alone.
+        """
+        session = async_create_clientsession(self.hass)
+        sites: dict[str, tuple[str, dict]] = {}
+        for key in (f"{app}_phone", app):
+            for site in await Unite3Client(session, key, "").complexes():
+                sites[str(site["code"])] = (key, site)
+        return sites
+
+    async def async_step_unite3_site(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """단지: 로그인 방식이 여기서 정해져요 / The complex; it sets the route."""
         errors: dict[str, str] = {}
         placeholders = {"err": "", "report": ""}
+        reg = self._unite3
+        if not reg.get("sites"):
+            try:
+                reg["sites"] = await self._unite3_sites(reg["app"])
+            except Unite3Error as ex:
+                LOGGER.error("BESTIN 3.0 complex list failed: %s", ex)
+                reg["sites"] = {}
+                placeholders["err"] = str(ex)[:200]
+        sites: dict[str, tuple[str, dict]] = reg["sites"]
+        if not sites:
+            # Submitting the empty form fetches the lists again.
+            errors["base"] = "unite3_sites_failed"
+        elif user_input is not None and str(user_input.get("site")) in sites:
+            reg["pad_key"], reg["site"] = sites[str(user_input["site"])]
+            role = PADS[reg["pad_key"]].role
+            LOGGER.info("BESTIN 3.0: complex %s takes the %s route",
+                        reg["site"].get("code"), role.lower())
+            if role == "PHONE":
+                return await self.async_step_unite3_phone()
+            return await self.async_step_unite3_login()
+
+        options = sorted(
+            ({"value": code,
+              "label": " ".join(str(v) for v in (s.get("location"), s.get("name")) if v)}
+             for code, (_, s) in sites.items()),
+            key=lambda o: o["label"],
+        )
+        schema: dict[Any, Any] = {}
+        if options:
+            schema[vol.Required("site")] = selector({
+                "select": {"options": options, "mode": "dropdown"}
+            })
+        return self.async_show_form(
+            step_id="unite3_site",
+            data_schema=vol.Schema(schema),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def async_step_unite3_login(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """태블릿 방식: 아이디와 비밀번호 / Tablet route: ID and password."""
+        return await self._unite3_login_step("unite3_login", user_input)
+
+    async def async_step_unite3_phone(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """휴대폰 방식: 앱을 쓰지 않는 가족의 아이디 / Phone route: a household member's ID."""
+        return await self._unite3_login_step("unite3_phone", user_input)
+
+    async def _unite3_login_step(
+        self, step_id: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        reg = self._unite3
+        errors: dict[str, str] = {}
+        placeholders = {"err": "", "report": "", "site": str(reg["site"].get("name") or "")}
         if user_input is not None:
-            vendor = user_input["app"]
             login_id = str(user_input[CONF_USERNAME]).strip()
             password_enc = aes_password(str(user_input[CONF_PASSWORD]).strip())
-            client = Unite3Client(async_create_clientsession(self.hass), vendor, new_device_id())
-            self._unite3 = {"client": client, "login_id": login_id, "password_enc": password_enc}
+            client = Unite3Client(async_create_clientsession(self.hass), reg["pad_key"],
+                                  new_device_id())
+            reg.update({"client": client, "login_id": login_id, "password_enc": password_enc})
             try:
                 await client.account_login(login_id, password_enc)
                 await client.home_login()
@@ -771,7 +865,7 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "login_failed"
                 placeholders["err"] = str(ex)[:200]
             except Unite3NeedsRegistration:
-                LOGGER.info("BESTIN 3.0: no tablet registered yet, registering")
+                LOGGER.info("BESTIN 3.0: not registered yet (%s), registering", client.pad.role.lower())
                 return await self.async_step_unite3_register()
             except Unite3Error as ex:
                 LOGGER.error("BESTIN 3.0 login failed: %s", ex)
@@ -784,15 +878,8 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self._unite3_create_entry()
 
         return self.async_show_form(
-            step_id="unite3",
+            step_id=step_id,
             data_schema=vol.Schema({
-                vol.Required("app", default="bestin"): selector({
-                    "select": {
-                        "options": list(PADS),
-                        "translation_key": "unite3_app",
-                        "mode": "list",
-                    }
-                }),
                 vol.Required(CONF_USERNAME): cv.string,
                 vol.Required(CONF_PASSWORD): TextSelector(
                     TextSelectorConfig(type="password")
@@ -805,58 +892,37 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_unite3_register(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """단지와 동/호를 받아 월패드에 번호를 띄워요 / Pick the complex; the
-        wallpad then shows a code."""
+        """동/호를 받아 월패드에 번호를 띄워요 / Dong and ho; the wallpad then
+        shows a code."""
         errors: dict[str, str] = {}
-        placeholders = {"err": "", "report": ""}
-        client: Unite3Client = self._unite3["client"]
-        if "sites" not in self._unite3:
-            try:
-                self._unite3["sites"] = await client.complexes()
-            except Unite3Error as ex:
-                LOGGER.error("BESTIN 3.0 complex list failed: %s", ex)
-                self._unite3["sites"] = []
-        sites: list[dict] = self._unite3["sites"]
-        if not sites:
-            errors["base"] = "directory_lookup_failed"
+        reg = self._unite3
+        site: dict = reg["site"]
+        placeholders = {"err": "", "report": "", "site": str(site.get("name") or "")}
+        client: Unite3Client = reg["client"]
 
-        if user_input is not None and sites:
-            site = next((x for x in sites if str(x.get("code")) == str(user_input["site"])), None)
+        if user_input is not None:
             dong = str(user_input["dong"]).strip().removesuffix("동").strip()
             ho = str(user_input["ho"]).strip().removesuffix("호").strip()
             try:
-                if site is None:
-                    raise Unite3Error("unknown complex")
                 transaction = await client.request_code(site, dong, ho)
             except Unite3AlreadyRegistered as ex:
-                # The app could reset it (UNI1112), but that removes the other tablet.
-                LOGGER.error("BESTIN 3.0: a tablet is already registered: %s", ex)
+                # The app could reset it (UNI1112), but that removes the other registration.
+                LOGGER.error("BESTIN 3.0: already registered: %s", ex)
                 errors["base"] = "unite3_already_registered"
             except Unite3Error as ex:
                 LOGGER.error("BESTIN 3.0 code request failed: %s", ex)
                 errors["base"] = "registration_failed"
                 placeholders["err"] = str(ex)[:200]
             else:
-                self._unite3.update({"site": site, "dong": dong, "ho": ho,
-                                     "transaction": transaction})
+                reg.update({"dong": dong, "ho": ho, "transaction": transaction})
                 return await self.async_step_unite3_verify()
 
-        options = sorted(
-            ({"value": str(x["code"]),
-              "label": " ".join(str(v) for v in (x.get("location"), x.get("name")) if v)}
-             for x in sites),
-            key=lambda o: o["label"],
-        )
-        schema: dict[Any, Any] = {}
-        if options:
-            schema[vol.Required("site")] = selector({
-                "select": {"options": options, "mode": "dropdown"}
-            })
-        schema[vol.Required("dong")] = cv.string
-        schema[vol.Required("ho")] = cv.string
         return self.async_show_form(
             step_id="unite3_register",
-            data_schema=vol.Schema(schema),
+            data_schema=vol.Schema({
+                vol.Required("dong"): cv.string,
+                vol.Required("ho"): cv.string,
+            }),
             errors=errors,
             description_placeholders=placeholders,
         )
@@ -880,7 +946,7 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "verify_failed"
                 placeholders["err"] = str(ex)[:200]
             else:
-                LOGGER.info("BESTIN 3.0 tablet registered")
+                LOGGER.info("BESTIN 3.0 %s registered", client.pad.role.lower())
                 return await self._unite3_create_entry()
         return self.async_show_form(
             step_id="unite3_verify",
@@ -898,7 +964,7 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured()
         site_name = str(client.login.get("siteName") or "")
         data = {CONF_UNITE3: {
-            "vendor": client.pad.vendor,
+            "vendor": client.pad_key,
             "login_id": reg["login_id"],
             "password_enc": reg["password_enc"],
             "device_id": client.device_id,
@@ -909,6 +975,142 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         }}
         title = " ".join(p for p in (site_name, client.identifier) if p)
         return self.async_create_entry(title=title or "BESTIN 3.0", data=data)
+
+    # ------------------------------------------------------------------
+    # 아이디/비밀번호 바꾸기 / Change the ID and password
+    # ------------------------------------------------------------------
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """항목을 지우지 않고 로그인을 바꿔요 / Change the login in place.
+
+        항목의 unique_id 는 그대로 둬요. 허브 기기와 엔티티 ID 가 거기서
+        나와서, 바꾸면 모든 기기가 새로 생겨요.
+        The entry's unique_id stays as it is: the hub device and entity IDs
+        come from it, so changing it would recreate every device.
+        """
+        return await self._credentials_step("reconfigure", user_input)
+
+    async def async_step_reauth(
+        self, entry_data: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """로그인이 거절되면 HA 가 여기로 와요 / HA starts here after a refused login."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._credentials_step("reauth_confirm", user_input)
+
+    @staticmethod
+    def _login_of(data: dict[str, Any]) -> str | None:
+        """항목의 아이디, 아이디 로그인이 아니면 None / The entry's ID, or None
+        when it doesn't log in with one (UUID or RS-485)."""
+        if CONF_V2_ACCOUNT_ID in data:
+            return data[CONF_V2_ACCOUNT_ID]
+        if CONF_UNITE3 in data:
+            return data[CONF_UNITE3]["login_id"]
+        if CONF_IPARKAPP_USERNAME in data:
+            return data[CONF_IPARKAPP_USERNAME]
+        return data.get(CONF_USERNAME)
+
+    async def _credentials_step(
+        self, step_id: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        current = self._login_of(entry.data)
+        if current is None:
+            return self.async_abort(reason="no_login")
+        errors: dict[str, str] = {}
+        placeholders = {"err": "", "report": "", "title": entry.title}
+        if user_input is not None:
+            login_id = str(user_input[CONF_USERNAME]).strip()
+            password = str(user_input[CONF_PASSWORD]).strip()
+            try:
+                data, error = await self._check_new_login(entry, login_id, password)
+            except Exception as ex:  # noqa: BLE001
+                data, error = None, ("unknown_detail", ex)
+            if data is not None:
+                LOGGER.info("Login changed for %s", entry.title)
+                return self.async_update_reload_and_abort(
+                    entry, data=data,
+                    reason="reauth_successful" if step_id == "reauth_confirm"
+                    else "reconfigure_successful",
+                )
+            errors["base"] = error[0]
+            placeholders.update(
+                await self._login_error_placeholders(step_id, error[1], user_input)
+            )
+            placeholders["title"] = entry.title
+            current = login_id
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=vol.Schema({
+                vol.Required(CONF_USERNAME, default=current): cv.string,
+                vol.Required(CONF_PASSWORD): TextSelector(
+                    TextSelectorConfig(type="password")
+                ),
+            }),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def _check_new_login(
+        self, entry: ConfigEntry, login_id: str, password: str
+    ) -> tuple[dict[str, Any] | None, Any]:
+        """새 로그인을 해 보고 같은 집인지 봐요 / Try the new login and check
+        it reaches the same home. Returns (new entry data, None) or
+        (None, (error key, detail))."""
+        old = dict(entry.data)
+        session = async_create_clientsession(self.hass)
+        if CONF_V2_ACCOUNT_ID in old:
+            resp, error = await v2_account_login(
+                session, old[CONF_V2_ACCOUNT_URL], login_id, password
+            )
+            if error:
+                return None, error
+            # unique_id: v2account:{site}:{identifier}:{처음 아이디 / first ID}
+            _, site, identifier = (entry.unique_id or "::").split(":")[:3]
+            got = (str(resp.get("site") or ""), str(resp.get("identifier") or ""))
+            if got != (site, identifier):
+                return None, ("other_home", " ".join(got))
+            return {**old, CONF_V2_ACCOUNT_ID: login_id,
+                    CONF_V2_ACCOUNT_PASSWORD: password, CONF_SESSION: resp}, None
+        if CONF_UNITE3 in old:
+            cfg = old[CONF_UNITE3]
+            password_enc = aes_password(password)
+            # 같은 장치 ID 로 / With the same device ID, so it stays this tablet.
+            client = Unite3Client(session, cfg["vendor"], cfg["device_id"],
+                                  cfg.get("unite_div", ""))
+            try:
+                await client.account_login(login_id, password_enc)
+                await client.home_login()
+            except Unite3AuthError as ex:
+                return None, ("login_failed", str(ex)[:200])
+            except Unite3NeedsRegistration:
+                return None, ("unite3_not_registered", None)
+            except Unite3Error as ex:
+                return None, ("connect_failed_detail", str(ex)[:200])
+            got = (str(client.site), str(client.identifier))
+            if got != (str(cfg["site"]), str(cfg["identifier"])):
+                return None, ("other_home", " ".join(got))
+            return {**old, CONF_UNITE3: {**cfg, "login_id": login_id,
+                                         "password_enc": password_enc}}, None
+        if CONF_IPARKAPP_USERNAME in old:
+            ok, err = await self._iparkapp_verify_login(
+                session, old[CONF_IPARKAPP_SITE], login_id, password
+            )
+            if not ok:
+                if isinstance(err, BaseException):
+                    return None, ("unknown_detail", err)
+                return None, (err or "login_failed", None)
+            return {**old, CONF_IPARKAPP_USERNAME: login_id,
+                    CONF_IPARKAPP_PASSWORD: password}, None
+        new = {**old, CONF_USERNAME: login_id, CONF_PASSWORD: password}
+        resp, error = await self._v1_server_login(new, session)
+        if error:
+            return None, error
+        return {**new, CONF_SESSION: resp}, None
 
     # ------------------------------------------------------------------
     # iPark 스마트홈 앱 — new gateway type config flow

@@ -5,6 +5,8 @@
 2. Registration: a home login that says "장치" needs registration; UNI9999,
    UNI1002, UNI1003 and UNI0030 follow; "등록되" stops with AlreadyRegistered;
    UNI1112 (the reset) is never sent.
+   2b. The phone route: the phone apps' appType/appVendor, pageId headers,
+   <vendor>_<mbrId>_PHONE, the phone complex list and device_type "Phone".
 3. Reads: UNI2002 and UNI2003 become 2.0-shaped replies, so the 2.0 parsers
    make the entities (smartlight, thermostat rooms from one read, electric,
    ventil, AC, cooktop, away mode).
@@ -471,6 +473,60 @@ async def main():
         check("home login works after registration", c.identifier, "101/202")
         check("UNI1112 (reset) never sent", [t for t, _h, _b in seen if t == "UNI1112"], [])
 
+        # --- 2b. phone route: the phone app's headers, same bodies -----------
+        for key, vendor, app_type, app_vendor, ver in (
+                ("bestin_phone", "bestin", "bstin", "bestin", "2.0.7_8.45"),
+                ("ipark_phone", "ipark", "ipark", "ipark", "2.0.17_15.93")):
+            seen.clear()
+            server["registered"] = False
+            c = uc.Unite3Client(session, key, "andbz_p", server=base)
+            check(f"{key}: header before login", c.header("UNI2002")["info_text"],
+                  "undefined/undefined")
+            await c.account_login("user", "ENC")
+            h, b = headers("UNI0001")[0], bodies("UNI0001")[0]
+            check(f"{key}: UNI0001 app fields", (h["appType"], h["appVendor"], h["pageId"]),
+                  (app_type, app_vendor, "LO0020"))
+            check(f"{key}: iv sent", "iv" in b, True)
+            check(f"{key}: app version", b["connInfo"]["appVerVal"], ver)
+            check(f"{key}: authorization", c.auth, f"{vendor}_M42_PHONE")
+            try:
+                await c.home_login()
+                check(f"{key}: unregistered home login raises", False, True)
+            except uc.Unite3NeedsRegistration:
+                check(f"{key}: unregistered home login raises", True, True)
+            h, b = headers("UNI1004")[0], bodies("UNI1004")[0]
+            check(f"{key}: UNI1004", (h["authorization"], h["pageId"], b["vendor"]),
+                  (f"{vendor}_M42_PHONE", "LO0021", vendor))
+            sites = await c.complexes()
+            check(f"{key}: UNI9999 asks for the phone list", bodies("UNI9999")[-1],
+                  {"device_type": "phone", "vendor": vendor})
+            check(f"{key}: UNI9999 pageId", headers("UNI9999")[-1]["pageId"], "LO0015")
+            tx = await c.request_code(sites[0], "101", "202")
+            check(f"{key}: UNI1002 body unchanged", bodies("UNI1002")[-1],
+                  {"alias": "HA", "identifier": "101/202", "site": "S1"})
+            await c.verify_code(sites[0], "101", "202", "123456", tx)
+            b, h = bodies("UNI1003")[-1], headers("UNI1003")[-1]
+            check(f"{key}: UNI1003", (b["vendor"], b["device_type"], b["app_ver"], h["pageId"]),
+                  (vendor, "Phone", ver.split("_")[0], "LO0015"))
+            check(f"{key}: UNI0030 pageId", headers("UNI0030")[-1]["pageId"], "LO0015")
+            await c.home_login()
+            h = c.header("UNI2003")
+            check(f"{key}: header after login",
+                  (h["info_text"], h["appType"], h["appVendor"], h["pageId"]),
+                  ("S1/101/202", app_type, app_vendor, "HM0010"))
+            await c.features()
+            check(f"{key}: UNI2002 reduced header gets a pageId",
+                  (headers("UNI2002")[0]["pageId"], "tknVal" in headers("UNI2002")[0]),
+                  ("LO0021", False))
+            check(f"{key}: UNI1112 (reset) never sent",
+                  [t for t, _h, _b in seen if t == "UNI1112"], [])
+        server["registered"] = True
+        check("tablet headers keep their key order",
+              list(uc.Unite3Client(session, "bestin", "d").header("UNI2003")),
+              ["result", "error_code", "error_text", "message_version", "login_session_id",
+               "trcode", "info_text", "authorization", "access_token", "appType",
+               "refreshTknVal", "tknVal", "appVendor", "uniteDiv"])
+
     # --- 3. reads through the 2.0 code -------------------------------------
     added = []
 
@@ -848,6 +904,27 @@ async def main():
           {"featureId": "1", "featureName": "ventil", "isAll": "N", "mode": "",
            "unitName": "ventil", "unitState": "low"})
     server["real"] = False
+
+    # --- 8. a refused password at runtime starts reauth once, then stops ----
+    reauths = []
+
+    class BadEntry(Entry):
+        data = {"unite3": {**Entry.data["unite3"], "password_enc": "bad"}}
+
+        def async_start_reauth(self, hass):
+            reauths.append(1)
+
+    bad = unite3.BestinUnite3API(Hass(), BadEntry(), {}, "hub", lambda signal, device: None)
+    bad.client.server = base
+    seen.clear()
+    for _ in range(3):
+        try:
+            await bad._login()
+        except uc.Unite3AuthError:
+            pass
+    check("refused password sent once (no account lock)",
+          len([t for t, _h, _b in seen if t == "UNI0001"]), 1)
+    check("reauth started once", len(reauths), 1)
 
     try:
         import cryptography  # noqa: F401

@@ -35,7 +35,7 @@ BESTIN / HDC IPARK 월패드를 Home Assistant에 연결해요. 연결 방식은
 | 방식 / Method | 적합한 환경 / Best for | 가이드 / Guide |
 |---|---|---|
 | **IPARK 스마트홈 연동 / IPARK Smart Home integration** | 대부분의 단지. 아이파크 스마트홈 2.0 앱(또는 1.0 앱)을 쓰는 단지라면 이걸 고르세요. 2.0은 앱 아이디와 비밀번호로 로그인돼요.<br>*Most complexes. Pick this if your complex uses the iPark Smart Home 2.0 app (or the 1.0 app). Version 2.0 logs in with your app ID and password.* | [guide/center.md](./guide/center.md) |
-| **베스틴 3.0 / 아이파크홈 앱 / BESTIN 3.0 / 아이파크홈 app** (알파 / alpha) | 베스틴스마트홈3.0 앱이나 아이파크홈 앱을 쓰는 단지. 태블릿으로 로그인해서 휴대폰 앱은 로그아웃되지 않아요.<br>*Complexes that use the 베스틴스마트홈3.0 or 아이파크홈 app. Signs in as a tablet, so the phone app stays logged in.* | [guide/bestin3.md](./guide/bestin3.md) |
+| **베스틴 3.0 / 아이파크홈 앱 / BESTIN 3.0 / 아이파크홈 app** (알파 / alpha) | 베스틴스마트홈3.0 앱이나 아이파크홈 앱을 쓰는 단지. 태블릿으로 로그인해서 휴대폰 앱은 로그아웃되지 않아요. 태블릿을 받지 않는 단지는 휴대폰 방식으로 로그인하기 때문에, 앱을 쓰지 않는 가족의 아이디가 필요해요.<br>*Complexes that use the 베스틴스마트홈3.0 or 아이파크홈 app. Signs in as a tablet, so the phone app stays logged in. Where the complex takes no tablets, it signs in as a phone, so it needs the ID of a household member who doesn't use the app.* | [guide/bestin3.md](./guide/bestin3.md) |
 | **로컬 RS-485 / Local RS-485** | 월패드 라인에 직접 연결할 하드웨어가 있고, 인터넷·서버에 기대지 않는 구성을 원할 때.<br>*You have RS-485 hardware and prefer a server-free setup.* | [guide/install.md](./guide/install.md) |
 | **iPark 스마트홈 앱 (예전) / iPark Smarthome App (old)** | 예전 안드로이드 iPark 스마트홈 앱 서버를 아직 쓰는 구형 단지. HDC가 이런 서버를 2.0으로 옮기거나 닫고 있어요.<br>*Older complexes still on the old Android iPark Smarthome app server. HDC is moving these servers to 2.0 or shutting them down.* | [guide/iparkapp.md](./guide/iparkapp.md) |
 
@@ -72,6 +72,9 @@ BESTIN / HDC IPARK 월패드를 Home Assistant에 연결해요. 연결 방식은
 
 4. 설정을 마치고 통합이 로드되면 기기가 자동으로 나타나요.  
    *Once the integration finishes loading, the new devices will appear automatically.*
+
+5. 아이디나 비밀번호가 바뀌어도 항목을 삭제하지 마시고, 설정 > 기기 및 서비스 > BESTIN에서 항목의 ⋮ 메뉴를 열어 **재구성**을 선택해 주세요. 기기, 엔티티, 옵션, 기록은 그대로 남아 있어요.  
+   *If your ID or password changes, don't delete the entry: open its ⋮ menu under Settings > Devices & services > BESTIN and pick **Reconfigure**. Devices, entities, options and history stay.*
 
 ## 준비 / Prerequisites (RS-485 only)
 

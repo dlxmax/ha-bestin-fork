@@ -9,7 +9,11 @@ from datetime import datetime
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_USERNAME, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryError,
+    ConfigEntryNotReady,
+)
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .const import (
@@ -478,9 +482,9 @@ async def _async_setup_unite3(
 ) -> None:
     """베스틴 3.0 시작 / Start BESTIN 3.0.
 
-    로그인 거절과 사라진 태블릿 등록은 다시 해도 풀리지 않아서 멈춰요. 계속
+    로그인 거절과 사라진 기기 등록은 다시 해도 풀리지 않아서 멈춰요. 계속
     다시 하면 계정이 잠길 수 있어요. 서버 문제는 HA 가 다시 시도해요.
-    A refused login or a removed tablet registration won't fix itself, so
+    A refused login or a removed registration won't fix itself, so
     setup stops; retrying could lock the account. Server trouble is retried
     by HA.
     """
@@ -489,12 +493,16 @@ async def _async_setup_unite3(
     except (Unite3AuthError, Unite3NeedsRegistration) as ex:
         _remember_failed_gateway(hass, entry.entry_id, hub)
         hass.data[DOMAIN].pop(entry.entry_id, None)
-        what = (
-            "the tablet registration is gone; remove this entry and add it again"
-            if isinstance(ex, Unite3NeedsRegistration)
-            else "the login was refused; check the ID and password"
-        )
-        raise ConfigEntryError(f"BESTIN 3.0: {what} ({ex})") from ex
+        if isinstance(ex, Unite3AuthError):
+            # HA 가 새 비밀번호를 물어요 (config_flow reauth).
+            # HA asks for the new password (config_flow reauth).
+            raise ConfigEntryAuthFailed(
+                f"BESTIN 3.0: the login was refused; enter the new ID and password ({ex})"
+            ) from ex
+        raise ConfigEntryError(
+            "BESTIN 3.0: the HA registration is gone; remove this entry "
+            f"and add it again ({ex})"
+        ) from ex
     except Unite3Error as ex:
         _remember_failed_gateway(hass, entry.entry_id, hub)
         hass.data[DOMAIN].pop(entry.entry_id, None)
@@ -611,7 +619,8 @@ async def _log_startup(hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub) 
     if CONF_IPARKAPP_SITE in entry.data:
         method = "iPark Smarthome App (old)"
     elif CONF_UNITE3 in entry.data:
-        method = f"BESTIN 3.0 tablet ({entry.data[CONF_UNITE3].get('vendor')})"
+        vendor = str(entry.data[CONF_UNITE3].get("vendor"))
+        method = f"BESTIN 3.0 {'phone' if vendor.endswith('_phone') else 'tablet'} ({vendor})"
     elif CONF_SESSION not in entry.data:
         method = "local RS-485"
     else:

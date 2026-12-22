@@ -42,6 +42,7 @@ from .unite3_client import (
     K_PASSWORD,
     K_UNITE_DIV,
     K_VENDOR,
+    Unite3AuthError,
     Unite3Client,
     Unite3Error,
     Unite3NeedsRegistration,
@@ -116,6 +117,7 @@ class BestinUnite3API(BestinCenterAPI):
         self.renewals = 0
         self.renew_failures = 0
         self._renew_failing = False
+        self.auth_refused = False
         self.server_available = True
         self.outages = 0
         self._last_refresh = 0.0
@@ -195,8 +197,21 @@ class BestinUnite3API(BestinCenterAPI):
         return THERMOSTAT_POLL_SECONDS if heating else THERMOSTAT_IDLE_POLL_SECONDS
 
     async def _login(self) -> None:
-        """UNI0001 then UNI1004, as the Pad app does at start."""
-        await self.client.account_login(self.conf[K_LOGIN_ID], self.conf[K_PASSWORD])
+        """UNI0001 then UNI1004, as the Pad app does at start.
+
+        비밀번호가 거절되면 다시 보내지 않고 HA 가 새 비밀번호를 물어요.
+        틀린 비밀번호를 계속 보내면 계정이 잠겨요 (MES0047).
+        Once the password is refused it is not sent again and HA asks for a
+        new one: repeating a wrong password locks the account (MES0047).
+        """
+        if self.auth_refused:
+            raise Unite3AuthError("the login was refused; enter the new password")
+        try:
+            await self.client.account_login(self.conf[K_LOGIN_ID], self.conf[K_PASSWORD])
+        except Unite3AuthError:
+            self.auth_refused = True
+            self.entry.async_start_reauth(self.hass)
+            raise
         await self.client.home_login()
 
     async def _renew(self, token_before: str) -> None:
@@ -212,7 +227,7 @@ class BestinUnite3API(BestinCenterAPI):
             except Unite3Error as ex:
                 # Once until it works again: every call retries the renewal.
                 self.renew_failures += 1
-                hint = (" (the tablet registration is gone; remove this entry and add it again)"
+                hint = (" (the HA registration is gone; remove this entry and add it again)"
                         if isinstance(ex, Unite3NeedsRegistration) else "")
                 (LOGGER.debug if self._renew_failing else LOGGER.error)(
                     "BESTIN 3.0: could not renew the login: %s%s", ex, hint)
@@ -759,7 +774,7 @@ class BestinUnite3API(BestinCenterAPI):
         snap = super().diagnostics_snapshot()
         snap.update({
             "kind": "unite3",
-            "vendor": self.client.pad.vendor,
+            "vendor": self.client.pad_key,
             "unite_div": self.client.unite_div,
             "calls": dict(self.client.calls),
             "last_errors": dict(self.client.last_error),

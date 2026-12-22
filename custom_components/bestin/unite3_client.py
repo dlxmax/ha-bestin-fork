@@ -1,11 +1,15 @@
-"""BESTIN 3.0 / 아이파크홈: the tablet route, 3.0 calls and MQTT.
+"""BESTIN 3.0 / 아이파크홈: the tablet and phone routes, 3.0 calls and MQTT.
 
 The 3.0 apps talk to one HDC server ("hdc-unite") with numbered calls
 (UNI....json). Home Assistant signs in the way the official tablet (Pad) app
-does, so it takes the account's tablet slot and leaves the phone app alone:
+does, so it takes the account's tablet slot and leaves the phone app alone.
+The server offers the tablet route to a few complexes only; every other
+complex is on the phone list, and there Home Assistant signs in the way the
+phone app does instead (same calls, other headers):
 
-  - UNI0001 account login, UNI1004 home login (authorization <vendor>_<mbrId>_TABLET)
-  - a new tablet is registered once with a 6-digit code from the wallpad
+  - UNI0001 account login, UNI1004 home login
+    (authorization <vendor>_<mbrId>_TABLET, or _PHONE on the phone route)
+  - a new device is registered once with a 6-digit code from the wallpad
     (UNI9999 complex list, UNI1002 code request, UNI1003 code check, UNI0030)
   - UNI2002 device list, UNI2003 status, UNI2004 control, UNI2201 elevator
   - UNI2301-2303 louver and curtains, UNI2020/2021 multi-room ventilation,
@@ -20,7 +24,7 @@ calls alone, without center.py, so setup and diagnostics can import it.
 
 3.0 앱은 HDC 서버 하나에 번호가 붙은 호출(UNI....json)로 말해요. HA 는 공식
 태블릿(Pad) 앱처럼 로그인해서 계정의 태블릿 자리를 쓰고 휴대폰 앱은
-건드리지 않아요. 기기 상태 문자열은 2.0 과 같아서 center.py 의 2.0 코드를
+건드리지 않아요. 태블릿 목록에 없는 단지는 휴대폰 앱처럼 로그인해요. 기기 상태 문자열은 2.0 과 같아서 center.py 의 2.0 코드를
 그대로 쓰고 전송만 바꿔요.
 """
 
@@ -68,17 +72,36 @@ LOGIN_REFUSED = {"UNI0001MES0002", "UNI0001MES0030", "UNI0001MES0047", "UNI0001M
 
 class Pad(NamedTuple):
     vendor: str       # body "vendor" and the authorization prefix
-    app_type: str     # header appType and appVendor
+    app_type: str     # header appType
+    app_vendor: str   # header appVendor
     version: str      # native app version
     content: str      # web content version
-    send_iv: bool     # UNI0001 "iv": the BESTIN Pad sends it, the iPark Pad does not
+    send_iv: bool     # UNI0001 "iv": the iPark Pad alone leaves it out
     info_before: str  # header info_text before the home login
+    role: str = "TABLET"  # authorization suffix; "PHONE" also adds pageId headers
 
 
+# Keyed by the name stored in the entry (K_VENDOR). The phone apps send appType
+# and appVendor apart ("bstin"/"bestin"), the Pads send the same value twice.
 PADS = {
-    "bestin": Pad("bestin", "bhpad", "1.0.1", "2.92", True, ""),
-    "ipark": Pad("ipark", "ihpad", "1.0.2", "8.64", False, "undefined/undefined"),
+    "bestin": Pad("bestin", "bhpad", "bhpad", "1.0.1", "2.92", True, ""),
+    "ipark": Pad("ipark", "ihpad", "ihpad", "1.0.2", "8.64", False, "undefined/undefined"),
+    "bestin_phone": Pad("bestin", "bstin", "bestin", "2.0.7", "8.45", True,
+                        "undefined/undefined", "PHONE"),
+    "ipark_phone": Pad("ipark", "ipark", "ipark", "2.0.17", "15.93", True,
+                       "undefined/undefined", "PHONE"),
 }
+
+# The phone apps add pageId (the page's file name) to every header. These are
+# the pages that send each call (LO0020 login, LO0015 registration, LO0021
+# home start, AC0010 elevator, AC0040 lobby); the rest run from home pages.
+PHONE_PAGES = {
+    "UNI0001": "LO0020",
+    "UNI9999": "LO0015", "UNI1002": "LO0015", "UNI1003": "LO0015", "UNI0030": "LO0015",
+    "UNI1004": "LO0021", "UNI1208": "LO0021", "UNI2002": "LO0021",
+    "UNI2201": "AC0010", "UNI3601": "AC0040", "UNI3602": "AC0040",
+}
+PHONE_HOME_PAGE = "HM0010"
 
 
 class Unite3Error(Exception):
@@ -90,11 +113,11 @@ class Unite3AuthError(Unite3Error):
 
 
 class Unite3NeedsRegistration(Unite3Error):
-    """이 계정에 태블릿 등록이 없음 / No tablet is registered for this account."""
+    """이 계정에 기기 등록이 없음 / No tablet (or phone) is registered for this account."""
 
 
 class Unite3AlreadyRegistered(Unite3Error):
-    """이 세대에 이미 태블릿이 있음 / This home already has a tablet registered."""
+    """이 세대에 이미 등록됨 / This home already has one registered."""
 
 
 def aes_password(pw: str) -> str:
@@ -131,7 +154,7 @@ def reply_text(r: dict) -> str:
 
 
 class Unite3Client:
-    """3.0 호출 하나하나 / The 3.0 calls, with the tablet app's headers."""
+    """3.0 호출 하나하나 / The 3.0 calls, with the tablet or phone app's headers."""
 
     def __init__(
         self,
@@ -142,12 +165,13 @@ class Unite3Client:
         server: str = SERVER,
     ) -> None:
         self.session = session
+        self.pad_key = vendor
         self.pad = PADS[vendor]
         self.device_id = device_id
         self.unite_div = unite_div
         self.server = server
         self.account: dict = {}  # UNI0001 body
-        self.auth = ""           # <vendor>_<mbrId>_TABLET
+        self.auth = ""           # <vendor>_<mbrId>_TABLET (or _PHONE)
         self.login: dict = {}    # UNI1004 body
         self.token = ""
         self.token_at = 0.0
@@ -176,19 +200,30 @@ class Unite3Client:
         return {"result": True, "error_code": "", "error_text": "", "message_version": "",
                 "login_session_id": "", "trcode": trcode}
 
+    @property
+    def phone(self) -> bool:
+        return self.pad.role == "PHONE"
+
+    def _app_fields(self, trcode: str) -> dict:
+        """What requestTr adds to every header: appType, appVendor, and on a phone pageId."""
+        fields = {"appType": self.pad.app_type, "appVendor": self.pad.app_vendor}
+        if self.phone:
+            fields["pageId"] = PHONE_PAGES.get(trcode, PHONE_HOME_PAGE)
+        return fields
+
     def header(self, trcode: str) -> dict:
-        """uniteUtil.requestTr's default Pad header: no pageId."""
+        """uniteUtil.requestTr's default header (the Pad's has no pageId)."""
         tok = self.account.get("tokenInfo") or {}
         info = f"{self.site}/{self.identifier}" if self.login else self.pad.info_before
-        return {**self._base(trcode), "info_text": info, "authorization": self.auth,
-                "access_token": self.token, "appType": self.pad.app_type,
-                "refreshTknVal": tok.get("refreshTknVal", ""), "tknVal": tok.get("tknVal", ""),
-                "appVendor": self.pad.app_type, "uniteDiv": self.unite_div}
+        h = {**self._base(trcode), "info_text": info, "authorization": self.auth,
+             "access_token": self.token, "appType": self.pad.app_type,
+             "refreshTknVal": tok.get("refreshTknVal", ""), "tknVal": tok.get("tknVal", ""),
+             "appVendor": self.pad.app_vendor, "uniteDiv": self.unite_div}
+        return {**h, **self._app_fields(trcode)}
 
     def own_header(self, trcode: str, fields: dict) -> dict:
-        """A page's own _oHeader: the Pad merges in only appType and appVendor."""
-        return {**self._base(trcode), **fields,
-                "appType": self.pad.app_type, "appVendor": self.pad.app_type}
+        """A page's own _oHeader: requestTr merges in only the app fields."""
+        return {**self._base(trcode), **fields, **self._app_fields(trcode)}
 
     async def tr(self, trcode: str, body: dict | None = None, header: dict | None = None) -> dict:
         """Send one call. Raises Unite3Error when no usable reply comes back."""
@@ -243,7 +278,7 @@ class Unite3Client:
     # ------------------------------------------------------------ login
 
     async def account_login(self, login_id: str, password_enc: str) -> None:
-        """UNI0001 as the Pad's PLO0020 sends it (own header {})."""
+        """UNI0001 as the Pad's PLO0020 (or the phone's LO0020) sends it (own header {})."""
         body = {
             "loginId": login_id, "loginPasswd": password_enc,
             "connInfo": {"appVerVal": f"{self.pad.version}_{self.pad.content}", "cellMdlNm": "",
@@ -261,7 +296,7 @@ class Unite3Client:
             # Anything else (maintenance, a server error) may pass: retried.
             raise Unite3Error(f"account login: {reply_text(r)}")
         self.account = r["body"]
-        self.auth = f"{self.pad.vendor}_{info['mbrId']}_TABLET"
+        self.auth = f"{self.pad.vendor}_{info['mbrId']}_{self.pad.role}"
 
     async def home_login(self) -> None:
         """UNI1004 (PLO0021.login and uniteUtil.tokenUpdate). Also the token renewal."""
@@ -278,11 +313,15 @@ class Unite3Client:
             raise Unite3NeedsRegistration(reply_text(r))
         raise Unite3Error(f"home login: {reply_text(r)}")
 
-    # ------------------------------------------------------------ registration (PLO0015)
+    # ------------------------------------------------------------ registration (PLO0015, LO0015)
 
     async def complexes(self) -> list[dict]:
-        r = await self.tr("UNI9999", {"device_type": "tablet", "vendor": self.pad.vendor},
+        """UNI9999: the complexes the server offers this route ("tablet" or "phone")."""
+        r = await self.tr("UNI9999", {"device_type": self.pad.role.lower(), "vendor": self.pad.vendor},
                           self.own_header("UNI9999", {}))
+        if not reply_ok(r):
+            # Setup picks the route from these lists, so a refused one must not read as empty.
+            raise Unite3Error(f"complex list: {reply_text(r)}")
         return [s for s in (r.get("body") or {}).get("siteInfoList") or []
                 if isinstance(s, dict) and s.get("code")]
 
@@ -297,7 +336,7 @@ class Unite3Client:
             return str(b["transaction"])
         if "등록되" in str(b.get("returnMsg") or ""):
             # The app offers a reset (UNI1112) here. That removes the other
-            # tablet, so it is never sent.
+            # registration, so it is never sent.
             raise Unite3AlreadyRegistered(reply_text(r))
         raise Unite3Error(reply_text(r))
 
@@ -310,7 +349,8 @@ class Unite3Client:
             "site": site.get("code"), "site_zone": site.get("location"),
             "site_name": site.get("name"), "site_url": site.get("url"), "pushToken": "",
             "app_ver": self.pad.version, "os_type": "2", "os_ver": "14",
-            "model": DEVICE_MODEL, "device_type": "Tablet",
+            # bizMOB's Device.Info.device_type: "Phone" or "Tablet".
+            "model": DEVICE_MODEL, "device_type": self.pad.role.title(),
         }, self.own_header("UNI1003", {"authorization": self.auth, "uniteDiv": version}))
         if not reply_ok(r):
             raise Unite3Error(reply_text(r))
