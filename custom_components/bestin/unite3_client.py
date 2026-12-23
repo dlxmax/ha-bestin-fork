@@ -84,8 +84,8 @@ class Pad(NamedTuple):
 # Keyed by the name stored in the entry (K_VENDOR). The phone apps send appType
 # and appVendor apart ("bstin"/"bestin"), the Pads send the same value twice.
 PADS = {
-    "bestin": Pad("bestin", "bhpad", "bhpad", "1.0.1", "2.92", True, ""),
-    "ipark": Pad("ipark", "ihpad", "ihpad", "1.0.2", "8.64", False, "undefined/undefined"),
+    "bestin": Pad("bestin", "bhpad", "bhpad", "1.0.1", "2.94", True, ""),
+    "ipark": Pad("ipark", "ihpad", "ihpad", "1.0.2", "8.66", False, "undefined/undefined"),
     "bestin_phone": Pad("bestin", "bstin", "bestin", "2.0.7", "8.45", True,
                         "undefined/undefined", "PHONE"),
     "ipark_phone": Pad("ipark", "ipark", "ipark", "2.0.17", "15.93", True,

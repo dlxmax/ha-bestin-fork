@@ -21,7 +21,11 @@ from typing import Any, Callable
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_time_change,
+    async_track_time_interval,
+)
 
 from .center import THERMOSTAT_TICK_SECONDS, BestinCenterAPI
 from .const import (
@@ -70,6 +74,18 @@ OUTAGE_CHECK_SECONDS = 60
 # A full re-read (after MQTT reconnects or the server comes back) is skipped
 # if one ran this recently.
 REFRESH_MIN_GAP_SECONDS = 60
+# After a failed login renewal, the wait before the next try: first, then the
+# rest. Without it every read tried again (as in center.py's token refresh).
+RENEW_RETRY_SECONDS = (60, 300)
+# While the home login fails, an accepted password login is not sent again for
+# this long.
+PASSWORD_LOGIN_GAP_SECONDS = 3600
+
+# entry_id -> ((login ID, password), UNI0001 body, authorization, monotonic
+# time), kept while the account login worked but the home login didn't. HA
+# retries a failed setup about every 80 s with a new gateway object; this spares
+# it the password login.
+_SIGNED_IN: dict[str, tuple[tuple[str, str], dict, str, float]] = {}
 
 
 def _num(parts: list[str], i: int) -> str:
@@ -117,6 +133,10 @@ class BestinUnite3API(BestinCenterAPI):
         self.renewals = 0
         self.renew_failures = 0
         self._renew_failing = False
+        self._renew_after = 0.0  # monotonic; no renewal or read before this
+        self._renew_unsub: Callable | None = None
+        self._password_login_at: float | None = None  # monotonic, last accepted
+        self._stopped = False
         self.auth_refused = False
         self.server_available = True
         self.outages = 0
@@ -182,6 +202,8 @@ class BestinUnite3API(BestinCenterAPI):
         self.duty_cycle.start(self.hass)
 
     async def stop(self) -> None:
+        self._stopped = True
+        self._cancel_renew_retry()
         await self.mqtt.stop()
         await super().stop()
 
@@ -206,42 +228,102 @@ class BestinUnite3API(BestinCenterAPI):
         """
         if self.auth_refused:
             raise Unite3AuthError("the login was refused; enter the new password")
-        try:
-            await self.client.account_login(self.conf[K_LOGIN_ID], self.conf[K_PASSWORD])
-        except Unite3AuthError:
-            self.auth_refused = True
-            self.entry.async_start_reauth(self.hass)
-            raise
+        entry_id = self.entry.entry_id
+        login = (self.conf[K_LOGIN_ID], self.conf[K_PASSWORD])
+        saved = _SIGNED_IN.get(entry_id)
+        if (saved and saved[0] == login and not self.client.account
+                and time.monotonic() - saved[3] < PASSWORD_LOGIN_GAP_SECONDS):
+            _, self.client.account, self.client.auth, self._password_login_at = saved
+        else:
+            try:
+                await self.client.account_login(*login)
+            except Unite3AuthError:
+                self.auth_refused = True
+                self.entry.async_start_reauth(self.hass)
+                raise
+            self._password_login_at = time.monotonic()
+            _SIGNED_IN[entry_id] = (
+                login, self.client.account, self.client.auth, self._password_login_at)
         await self.client.home_login()
+        _SIGNED_IN.pop(entry_id, None)
 
     async def _renew(self, token_before: str) -> None:
-        """uniteUtil.tokenUpdate: UNI1004 again; if that fails, log in again."""
+        """uniteUtil.tokenUpdate: UNI1004 again; if that fails, log in again.
+
+        실패하면 1분 뒤, 그다음은 5분마다 다시 해요. 비밀번호 로그인은 한
+        시간에 한 번까지만 하고, 기기 등록이 없어졌으면 하지 않아요.
+        After a failure it is tried again in 1 min, then every 5 min. An
+        accepted password login is repeated at most once an hour, and none is
+        sent when the registration is gone, since it can't bring that back.
+        """
         async with self._renew_lock:
             if self.client.token != token_before:
                 return  # another call renewed it meanwhile
+            self._check_renew_wait()
             try:
                 try:
                     await self.client.home_login()
+                except Unite3NeedsRegistration:
+                    raise
                 except Unite3Error:
+                    at = self._password_login_at
+                    if at is not None and time.monotonic() - at < PASSWORD_LOGIN_GAP_SECONDS:
+                        raise
                     await self._login()
             except Unite3Error as ex:
-                # Once until it works again: every call retries the renewal.
+                # Once until it works again.
                 self.renew_failures += 1
                 hint = (" (the HA registration is gone; remove this entry and add it again)"
                         if isinstance(ex, Unite3NeedsRegistration) else "")
                 (LOGGER.debug if self._renew_failing else LOGGER.error)(
                     "BESTIN 3.0: could not renew the login: %s%s", ex, hint)
+                wait = RENEW_RETRY_SECONDS[1 if self._renew_failing else 0]
                 self._renew_failing = True
+                self._renew_after = time.monotonic() + wait
+                self._cancel_renew_retry()
+                if not self._stopped:
+                    self._renew_unsub = async_call_later(self.hass, wait, self._retry_renew)
                 raise
             self.renewals += 1
+            self._renew_after = 0.0
+            self._cancel_renew_retry()
+            _SIGNED_IN.pop(self.entry.entry_id, None)
             if self._renew_failing:
                 self._renew_failing = False
                 LOGGER.info("BESTIN 3.0: login renewed again")
+                if not self._stopped:
+                    self._refresh_soon()
             else:
                 LOGGER.debug("BESTIN 3.0: login renewed")
 
+    def _check_renew_wait(self) -> None:
+        """Raise while waiting to try the renewal again: the token is known to be dead."""
+        wait = self._renew_after - time.monotonic()
+        if wait > 0:
+            raise Unite3Error(f"the login could not be renewed; next try in {wait:.0f} s")
+
+    @callback
+    def _cancel_renew_retry(self) -> None:
+        if self._renew_unsub is not None:
+            self._renew_unsub()
+            self._renew_unsub = None
+
+    @callback
+    def _retry_renew(self, _now=None) -> None:
+        self._renew_unsub = None
+        self._renew_after = 0.0
+
+        async def _again() -> None:
+            try:
+                await self._renew(self.client.token)
+            except Unite3Error:
+                pass  # logged, and the next try is set
+
+        self.hass.async_create_task(_again())
+
     async def _call(self, fn: Callable, *args) -> dict:
         """Run one call; on an expired token renew once and send it again."""
+        self._check_renew_wait()
         token = self.client.token
         r = await fn(*args)
         if self.client.expired(r):
@@ -331,6 +413,8 @@ class BestinUnite3API(BestinCenterAPI):
             return await self._grouped_reply(feature_name, room_id)
         if feature_name == "thermostat":
             r = await self._thermostat_status()
+        elif feature_name == "sysaircon":
+            r = await self._aircon_status(room_id)
         else:
             r = await self._call(self.client.status, feature_name, str(room_id))
         b = r.get("body") or {}
@@ -415,6 +499,21 @@ class BestinUnite3API(BestinCenterAPI):
             self._thermostat_reply = (now, r)
         return r
 
+    async def _aircon_status(self, room_id: int) -> dict:
+        """One "all" reply lists every AC; the apps number them by position (PHC0060, HC0060)."""
+        now = time.monotonic()
+        cached = self._grouped.get("sysaircon")
+        if cached and now - cached[0] < THERMOSTAT_REPLY_SECONDS:
+            r = cached[1]
+        else:
+            r = await self._call(self.client.status, "sysaircon", "all")
+            if not reply_ok(r):
+                return r
+            self._grouped["sysaircon"] = (now, r)
+        units = [u for room in (r.get("body") or {}).get("roomList") or []
+                 for u in room.get("unitList") or []]
+        return {**r, "body": {**r["body"], "roomList": [{"unitList": units[room_id - 1:room_id]}]}}
+
     async def _put_feature(self, device_type: str, room_id: int, data: dict) -> Any:
         unit, state = str(data["unit"]), str(data["state"])
         if device_type == "hybridcooktop":
@@ -444,6 +543,7 @@ class BestinUnite3API(BestinCenterAPI):
             body["dimming"], body["color"] = dimming, color
         if device_type == "thermostat":
             self._thermostat_reply = None
+        self._grouped.pop(device_type, None)
         r = await self._call(self.client.control, body)
         if reply_ok(r):
             return {"result": "ok"}
@@ -745,6 +845,7 @@ class BestinUnite3API(BestinCenterAPI):
         elif kind == "mode":
             units = [{"unit": self.mode_units.get(room, "null"), "state": state}]
         elif kind == "sysaircon":
+            self._grouped.pop(kind, None)
             self._parse_sysaircon_status(room, unit, state)
             return
         elif kind == "hybridcooktop":

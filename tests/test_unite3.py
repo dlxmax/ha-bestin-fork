@@ -179,6 +179,16 @@ unite3 = _load("bst.unite3", "unite3.py")
 uc = sys.modules["bst.unite3_client"]
 center.READ_GAP_SECONDS = 0
 center.async_call_later = lambda hass, delay, action: (lambda: None)
+renew_timers = []  # [delay, action, cancelled]
+
+
+def renew_later(hass, delay, action):
+    timer = [delay, action, False]
+    renew_timers.append(timer)
+
+    def cancel():
+        timer[2] = True
+    return cancel
 
 failures = []
 
@@ -220,7 +230,7 @@ STATUS = {
                            "smartlightDimming": "", "smartlightColor": ""}],
     ("electric", "1"): [{"unitName": "switch1", "unitState": "unset/on/12/3.4"}],
     ("ventil", "1"): [{"unitName": "ventil", "unitState": "mid"}],
-    ("sysaircon", "1"): [{"unitName": "aircon1", "unitState": "on/cool/auto/24/27/x"}],
+    ("sysaircon", "all"): [{"unitName": "aircon1", "unitState": "on/cool/auto/24/27/x"}],
     ("hybridcooktop", "1"): [{"unitName": "hybrid1", "unitState": "gas/on"}],
     ("mode", "1"): [{"unitName": "mode", "unitState": "normal"}],
 }
@@ -250,6 +260,8 @@ async def tr_handler(request):
         return web.json_response(ok({"mbrBaseInfo": {"mbrId": "M42"},
                                      "tokenInfo": {"tknVal": "a", "refreshTknVal": "b"}}))
     if trcode == "UNI1004":
+        if server.get("home_down"):
+            return web.json_response(err("UNI1004COM0002", "home server down"))
         if not server["registered"]:
             return web.json_response(ok({"isSuccess": False, "returnMsg": "등록된 장치가 없어요"}))
         server["token"] = "T2" if server["token"] == "T1" else server["token"]
@@ -274,6 +286,10 @@ async def tr_handler(request):
         return web.json_response(ok({"features": REAL_FEATURES}))
     if trcode == "UNI2003" and server.get("real"):
         rooms = REAL_STATUS.get(f"{body['featureName']}/{body['featureId']}")
+        if (body["featureName"], body["featureId"]) == ("sysaircon", "all"):
+            # As recorded: one room that lists every AC in order.
+            rooms = [{"roomMode": "", "roomName": "", "unitList": [
+                REAL_STATUS[f"sysaircon/{i}"][0]["unitList"][0] for i in range(1, 7)]}]
         if rooms is None:
             return web.json_response(ok({"isSuccess": False, "roomList": []}))
         return web.json_response(ok({"isSuccess": True, "returnMsg": "", "roomList": rooms}))
@@ -531,6 +547,7 @@ async def main():
     added = []
 
     class Entry:
+        entry_id = "e1"
         data = {"unite3": {"vendor": "ipark", "login_id": "user", "password_enc": "ENC",
                            "device_id": "andbz_z", "unite_div": "3"}}
         options = {}
@@ -731,23 +748,104 @@ async def main():
     await asyncio.sleep(0.2)
     check("a second re-read right after is skipped", bodies("UNI2003"), [])
 
-    # A renewal that keeps failing logs one error, not one per call.
+    # A failing renewal: one error, no read or login until the wait is over,
+    # and no password login when the registration is gone.
+    def sent(trcode):
+        return len(bodies(trcode))
+
+    async def fire():
+        renew_timers[-1][1](None)
+        await asyncio.sleep(0.3)
+
+    async def expired_reads(n):
+        for _ in range(n):
+            server["expire_next"] = {"UNI2003"}
+            await api.fetch_feature_status("electric", 1)
+
+    unite3.async_call_later = renew_later
     records.clear()
+    seen.clear()
     server["registered"] = False
-    for _ in range(3):
-        server["expire_next"] = {"UNI2003"}
-        api.client.token = "OLD"
-        await api.fetch_feature_status("electric", 1)
+    api.client.token = "OLD"
+    await expired_reads(3)
     check("failing renewal: one error", logged(logging.ERROR, "could not renew"), 1)
     check("error says the registration is gone", logged(logging.ERROR, "registration is gone"), 1)
+    check("registration gone: one try, no password login",
+          (sent("UNI2003"), sent("UNI1004"), sent("UNI0001")), (1, 1, 0))
+    check("next try in 1 min", [t[0] for t in renew_timers], [60])
+    await fire()
+    await fire()
+    check("then every 5 min", [t[0] for t in renew_timers], [60, 300, 300])
+    check("still no password login", (sent("UNI1004"), sent("UNI0001")), (3, 0))
     server["registered"] = True
-    server["expire_next"] = {"UNI2003"}
-    api.client.token = "OLD"
-    await api.fetch_feature_status("electric", 1)
+    server["expire_next"] = set()
+    api._last_refresh = 0.0
+    seen.clear()
+    await fire()
     check("renewal works again: noted once", logged(logging.INFO, "login renewed again"), 1)
+    check("states read again after it", sent("UNI2003") > 0, True)
+
+    # Home server down, login server up: the password goes out once.
+    renew_timers.clear()
+    seen.clear()
+    server["home_down"] = True
+    api.client.token = "OLD"
+    api._password_login_at -= unite3.PASSWORD_LOGIN_GAP_SECONDS  # an hour since the start
+    await expired_reads(6)
+    for _ in range(5):
+        await fire()
+    check("home server down: one password login in 6 reads and 5 retries", sent("UNI0001"), 1)
+    api._password_login_at -= unite3.PASSWORD_LOGIN_GAP_SECONDS
+    await fire()
+    await fire()
+    check("an hour later: one more", sent("UNI0001"), 2)
+    server["home_down"] = False
+    server["expire_next"] = set()
+    await fire()
+    seen.clear()
+    await api.fetch_feature_status("electric", 1)
+    check("back to normal: reads go straight out", [t for t, _h, _b in seen], ["UNI2003"])
+
+    # HA's setup retries make a new gateway each time: one password login too.
+    server["home_down"] = True
+    seen.clear()
+    for _ in range(4):
+        again = unite3.BestinUnite3API(Hass(), Entry(), {}, "hub", lambda signal, device: None)
+        again.client.server = base
+        try:
+            await again._login()
+        except uc.Unite3Error:
+            pass
+    check("setup retries: one password login", (sent("UNI0001"), sent("UNI1004")), (1, 4))
+    server["home_down"] = False
+    again = unite3.BestinUnite3API(Hass(), Entry(), {}, "hub", lambda signal, device: None)
+    again.client.server = base
+    await again._login()
+    check("setup works after it", (again.client.identifier, sent("UNI0001"), unite3._SIGNED_IN),
+          ("101/202", 1, {}))
+    api.client.token = "OLD"
+    server["home_down"] = True
+    await expired_reads(1)
+    server["home_down"] = False
+    server["expire_next"] = set()
+    pending = renew_timers[-1]
 
     await api.stop()
     check("MQTT stopped", api.mqtt._task, None)
+    check("stop cancels the renewal retry", pending[2], True)
+    timers = len(renew_timers)
+
+    async def cut_off():
+        raise uc.Unite3Error("connection closed")  # stop closes the session mid-call
+
+    api.client.home_login = cut_off
+    api._renew_after = 0.0
+    try:
+        await api._renew(api.client.token)
+    except uc.Unite3Error:
+        pass
+    check("a renewal that fails after stop sets no retry", len(renew_timers), timers)
+    unite3._SIGNED_IN.clear()
 
     # A broker that stops answering pings is dropped, not waited on forever.
     async def silent_info():
@@ -838,6 +936,25 @@ async def main():
     check("real: half-degree step from option 0.5", real.thermostat_step, 0.5)
     check("real: rooms duty cycle", real.duty_capable, True)
     check("real: 6 ACs", len(kinds("sysaircon")), 6)
+    check("real: ACs keep the app's numbering", [
+        (rstate(f"bestin_sysaircon_{i}")["mode"], rstate(f"bestin_sysaircon_{i}")["current"])
+        for i in range(1, 7)],
+        [("blow", 24.0), ("dehum", 27.0), ("blow", 26.0), ("blow", 27.0), ("blow", 24.0), ("cool", 23.0)])
+
+    def ac_reads():
+        return [b["featureId"] for b in bodies("UNI2003") if b["featureName"] == "sysaircon"]
+
+    real._grouped.clear()
+    seen.clear()
+    await real._v2_device_status()
+    check("real: one read for all 6 ACs", ac_reads(), ["all"])
+    await real.fetch_feature_status("sysaircon", 2, None)
+    check("real: a read right after shares it", ac_reads(), ["all"])
+    real._on_mqtt("sysaircon_2_1_on/cool/강/22/26/null")
+    await real.fetch_feature_status("sysaircon", 2, None)
+    check("real: read again after an MQTT change", ac_reads(), ["all", "all"])
+    await real.request_feature_command("sysaircon", 2, "에어컨2", "on/cool/강/22/26")
+    check("real: read again after a command", ac_reads(), ["all", "all", "all"])
     check("real: AC 6 (Korean fan speed kept)", rstate("bestin_sysaircon_6"),
           {"power": False, "mode": "cool", "fan": "중", "target": 20.0, "current": 23.0})
     check("real: away mode normal", rstate("bestin_mode_1"), False)
