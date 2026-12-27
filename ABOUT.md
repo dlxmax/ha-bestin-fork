@@ -8,7 +8,7 @@
 | 방식 / Method | 무엇을 하는가 / What it does | 장점 / Pros | 단점 / Cons |
 |---|---|---|---|
 | **IPARK 스마트홈 연동 / IPARK Smart Home integration** | 아이파크 스마트홈 앱이 사용하는 단지 서버와 통신해요(1.0 / 2.0).<br>*Talks to the complex server the iPark Smart Home app uses (1.0 / 2.0).* | 하드웨어가 필요 없어요. 2.0 버전은 앱 아이디와 비밀번호로 로그인해요.<br>*No hardware; 2.0 logs in with your app ID and password.* | 단지 서버가 정상 작동하고 있어야 해요. 서버가 기기를 읽지 못하면 해당 기기는 갱신되지 않아요.<br>*Needs the complex server online; a device the server can't read doesn't update.* |
-| **베스틴 3.0 / 아이파크홈 앱 / BESTIN 3.0 / 아이파크홈 app** | 베스틴스마트홈 3.0 앱이나 아이파크홈 앱을 쓰는 단지에서, 공식 앱과 같은 방식으로 HDC 3.0 서버에 로그인하고 기기 변화를 MQTT로 받아요.<br>*For complexes that use the BESTIN Smart Home 3.0 or iPark Home app. Signs in to the HDC 3.0 server the way the official apps do and receives device changes over MQTT.* | 태블릿 방식으로 로그인하면 휴대폰 앱은 로그아웃되지 않아요.<br>*Signs in as a tablet where the complex allows it, so the phone app stays logged in.* | 태블릿을 받지 않는 단지는 휴대폰 방식으로 로그인해서 앱을 쓰지 않는 가족의 아이디가 필요해요. 에너지 사용량, 입출차, 도어락은 아직 없고, 커튼, 루버, 공동현관은 확인 중이에요.<br>*Where the complex takes no tablets, it signs in as a phone and needs the ID of a household member who doesn't use the app. Energy use, car entries and the door lock are not yet available; curtains, the louver and lobby doors are still being checked.* |
+| **베스틴 3.0 / 아이파크홈 앱 / BESTIN 3.0 / 아이파크홈 app** | 베스틴스마트홈3.0 앱이나 아이파크홈 앱을 쓰는 단지에서, 공식 앱과 같은 방식으로 HDC 3.0 서버에 로그인하고 기기 변화를 MQTT로 받아요.<br>*For complexes that use the 베스틴스마트홈3.0 or 아이파크홈 app. Signs in to the HDC 3.0 server the way the official apps do and receives device changes over MQTT.* | 태블릿 방식으로 로그인하면 휴대폰 앱은 로그아웃되지 않아요.<br>*Signs in as a tablet where the complex allows it, so the phone app stays logged in.* | 태블릿을 받지 않는 단지는 휴대폰 방식으로 로그인해서 앱을 쓰지 않는 가족의 아이디가 필요해요. 차량 입출차와 도어락은 아직 없어요. 휴대폰 방식 로그인과 전동커튼, 전동루버, 공동현관은 아직 실제 단지에서 확인하지 못했어요.<br>*Where the complex takes no tablets, it signs in as a phone and needs the ID of a household member who doesn't use the app. Car entries and the door lock are not available yet. Phone-style login, curtains, the louver and lobby doors are not yet confirmed in a real complex.* |
 | **로컬 RS-485 / Local RS-485** | 월패드 뒷면에 있는 선에 EW11이나 USB-RS485 어댑터로 직접 연결해요.<br>*Taps the wallpad line directly with an EW11 or a USB-to-RS-485 adapter.* | 인터넷이나 서버가 필요 없어요.<br>*No internet or server needed.* | 하드웨어가 필요해요. RS-422 방식을 사용하는 구형 월패드는 신호를 해석하지 못해요.<br>*Needs hardware; older RS-422 wallpads can't be parsed.* |
 | **iPark 스마트홈 앱 (예전) / iPark Smarthome App (old)** | 과거 안드로이드용 iPark 스마트홈 앱과 같은 방식으로 단지 서버와 통신해요.<br>*Talks to the complex server the same way the old Android iPark Smarthome app does.* | 단지 이름만 고르면 돼요.<br>*Just pick your complex by name.* | 이전 앱 서버를 아직 사용하는 구형 단지에서만 작동해요. HDC에서 이러한 서버를 2.0 버전으로 이전하거나 폐쇄하고 있어요.<br>*Only works in older complexes still on the old app server; HDC is moving these to 2.0 or shutting them down.* |
 
@@ -19,8 +19,8 @@
 
 ## 지원 기기 / Supported devices
 
-거실 조명, 각실 조명, 콘센트(대기전력 자동차단 포함), 난방(방마다, 프리셋 포함. 로컬 RS-485는 난방 중 / 대기 상태도 표시), 가스밸브(닫기 전용), 환기(속도 포함), 외출 모드, 도어락(RS-485는 스위치, 클라우드 1.0은 상태 센서, 2.0은 잠그기만 되는 잠금 엔티티), 에너지 사용량(전기 / 수도 / 가스 / 온수 / 난방, 평균값 포함), 엘리베이터 호출과 공동현관 열기(단지에서 지원할 때).  
-*Living-room lights, per-room lights, outlets (with standby cutoff), per-room heating with presets (local RS-485 also shows heating or idle), gas valve (close-only), ventilation (with speeds), away mode, door lock (a switch on RS-485, a status sensor on cloud 1.0, a lock-only lock entity on 2.0), energy use (electricity / water / gas / hot water / heating, with averages), elevator call and lobby door opening (where the complex supports them).*
+거실 조명, 각실 조명, 콘센트(대기전력 자동차단 포함), 난방(방마다, 프리셋 포함. 로컬 RS-485는 난방 중 / 대기 상태도 표시), 가스밸브(닫기 전용), 환기(속도 포함), 외출 모드, 도어락(RS-485는 스위치, 클라우드 1.0은 상태 센서, 2.0은 잠그기만 되는 잠금 엔티티), 에너지 사용량(전기 / 수도 / 가스 / 온수 / 난방, 평균값 포함), 엘리베이터 호출과 공동현관 열기(단지에서 지원할 때). 베스틴 3.0에서는 시스템 에어컨, 전동커튼, 전동루버, 각방 환기도 지원하고, 도어락은 지원하지 않아요.  
+*Living-room lights, per-room lights, outlets (with standby cutoff), per-room heating with presets (local RS-485 also shows heating or idle), gas valve (close-only), ventilation (with speeds), away mode, door lock (a switch on RS-485, a status sensor on cloud 1.0, a lock-only lock entity on 2.0), energy use (electricity / water / gas / hot water / heating, with averages), elevator call and lobby door opening (where the complex supports them). BESTIN 3.0 adds system air conditioners, curtains, the louver and multi-room ventilation, and has no door lock.*
 
 ## 다국어 지원 / Localisation
 
@@ -46,6 +46,7 @@
 
 - [README.md](./README.md): 설치 / 설정 / 문제 신고 / *install, setup, reporting a problem*
 - [guide/center.md](./guide/center.md): IPARK 스마트홈 연동 (1.0 / 2.0) / *IPARK Smart Home integration (1.0 / 2.0)*
+- [guide/bestin3.md](./guide/bestin3.md): 베스틴 3.0 / 아이파크홈 앱 / *BESTIN 3.0 / 아이파크홈 app*
 - [guide/iparkapp.md](./guide/iparkapp.md): iPark 스마트홈 앱 (예전) / *iPark Smarthome App (old)*
 - [guide/install.md](./guide/install.md): RS-485 어댑터 설치 / *RS-485 adapter install*
 - [guide/rs485-protocol.md](./guide/rs485-protocol.md): RS-485 프로토콜 안내서 / *RS-485 protocol primer ([English](./guide/rs485-protocol.en.md))*

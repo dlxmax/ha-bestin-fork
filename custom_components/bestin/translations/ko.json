@@ -111,7 +111,7 @@
             },
             "unite3": {
                 "title": "베스틴 3.0 / 아이파크홈 / BESTIN 3.0 / 아이파크홈",
-                "description": "공식 앱과 같은 방식으로 로그인해요. 사용하시는 앱을 선택해 주세요. 다음 화면에서 3.0 서버에 있는 단지 목록을 보여 드려요.\n\nSigns in the way the official app does. Pick the app you use. The next screen lists the complexes on the 3.0 server. This connection is new (alpha).{report}",
+                "description": "공식 앱과 같은 방식으로 로그인해요. 사용하시는 앱을 선택해 주세요. 다음 화면에서 3.0 서버에 있는 단지 목록을 보여 드려요.\n\nSigns in the way the official app does. Pick the app you use. The next screen lists the complexes on the 3.0 server.{report}",
                 "data": {
                     "app": "앱 / App"
                 }
@@ -125,7 +125,7 @@
             },
             "unite3_login": {
                 "title": "로그인 / Sign in",
-                "description": "앱에서 쓰시는 아이디와 비밀번호를 입력해 주세요. Home Assistant는 태블릿 앱과 같은 방식으로 로그인해서 계정의 태블릿 자리를 사용해요. 그래서 휴대폰 앱은 로그아웃되지 않아요.\n\nEnter the ID and password you use in the app. Home Assistant signs in the way the tablet app does and takes this account's tablet slot, so your phone app stays logged in.{report}",
+                "description": "앱에서 쓰시는 아이디와 비밀번호를 입력해 주세요. Home Assistant는 태블릿 앱과 같은 방식으로 이 계정의 태블릿 로그인을 사용해요. 그래서 휴대폰 앱은 로그아웃되지 않아요.\n\nEnter the ID and password you use in the app. Home Assistant signs in the way the tablet app does and takes this account's tablet slot, so your phone app stays logged in.{report}",
                 "data": {
                     "username": "아이디 / ID",
                     "password": "비밀번호 / Password"
