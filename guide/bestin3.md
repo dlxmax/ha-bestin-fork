@@ -5,14 +5,13 @@
 
 ## 태블릿 방식과 휴대폰 방식 / Tablet or phone
 
-3.0 서버는 계정마다 휴대폰 로그인을 하나만 유지해요. 그래서 Home Assistant는 가능하면 태블릿 방식으로 로그인해요. 공식 태블릿 앱처럼 이 계정의 태블릿 로그인을 사용하기 때문에, 휴대폰 앱은 로그인된 상태로 유지돼요.  
-*The 3.0 server keeps one phone login per account, so Home Assistant signs in the tablet way where it can. It signs in the way the official tablet app does and takes this account's tablet slot, so the phone app stays logged in.*
+3.0 서버는 계정마다 휴대폰 로그인을 하나만 유지해요. 그래서 로그인 방식에 따라 필요한 아이디가 달라요. 방식은 Home Assistant가 단지에 맞게 자동으로 정해요.  
+*The 3.0 server keeps only one phone login per account, so the ID you need depends on the login route. Home Assistant picks the route for your complex.*
 
-다만 서버가 태블릿 로그인을 허용하는 단지는 많지 않아요. 그 밖의 단지에서는 Home Assistant가 휴대폰 앱처럼 로그인하기 때문에, 같은 아이디로 로그인한 휴대폰 앱은 로그아웃돼요. 3.0 앱은 본인인증을 거쳐 가입하기 때문에 한 사람이 아이디를 하나만 만들 수 있어요. 그래서 휴대폰 앱을 계속 쓰려면, 앱을 쓰지 않는 가족이 본인 이름으로 가입한 아이디로 설정해야 해요. 그 아이디는 아래 2단계에서 월패드 번호로 우리 집에 연결돼요.  
-*The server allows tablet login at only a few complexes, though. Everywhere else Home Assistant signs in the way the phone app does, so a phone app signed in with the same ID gets logged out. The 3.0 app signs people up with an identity check, so each person can have only one ID. To keep your phone app signed in, set it up with an ID that a household member who doesn't use the app signed up for in their own name. Step 2 below links that ID to your home with the wallpad's code.*
-
-어느 방식을 쓸지는 직접 고르지 않아요. 설정할 때 Home Assistant가 서버에서 단지 목록을 받아 와서, 고른 단지에 맞는 방식을 정해요. 서버가 목록을 바꾸면 다음 설정부터 바로 반영돼요. 휴대폰 방식 로그인은 아직 실제 단지에서 확인하지 못했어요.  
-*You don't pick the route yourself. At setup, Home Assistant fetches the complex lists from the server and picks the route for your complex. When the server changes its lists, the next setup follows them. Phone-style login is not yet confirmed in a real complex.*
+- **태블릿 방식**: 서버가 태블릿 로그인을 허용하는 일부 단지에서 사용해요. 휴대폰 앱에서 쓰는 아이디를 그대로 사용해도 휴대폰 앱이 로그아웃되지 않아요. 같은 아이디로 공식 태블릿 앱을 함께 쓸 수는 없어요.  
+  ***Tablet**: used at the few complexes where the server allows it. You can use the same ID as on your phone, and the phone app stays logged in. It takes the account's tablet slot, so the official tablet app can't share the ID.*
+- **휴대폰 방식**: 나머지 단지에서 사용해요. 같은 아이디로 로그인한 휴대폰 앱이 로그아웃되니, **앱을 쓰지 않는 가족의 아이디**를 사용하세요. 아이디는 본인인증 때문에 한 사람이 하나만 만들 수 있어서, 그 가족의 이름으로 가입해야 해요. 이 방식은 아직 실제 단지에서 확인하지 못했어요.  
+  ***Phone**: used everywhere else. A phone app on the same ID gets logged out, so use **the ID of a household member who doesn't use the app**. Sign-up has an identity check that allows one ID per person, so that member has to sign up in their own name. This route is not yet confirmed in a real complex.*
 
 ## 1단계: 로그인 / Step 1: Log in
 
@@ -22,8 +21,8 @@
    *Pick **BESTIN 3.0 / 아이파크홈 app**, then the app you use.*
 3. 목록에서 우리 단지를 고르세요.  
    *Pick your complex from the list.*
-4. 아이디와 비밀번호를 입력하세요. 휴대폰 방식 단지라면 **휴대폰 방식 로그인** 화면이 나와요. 이때는 휴대폰에서 쓰는 아이디 말고, 앱을 쓰지 않는 가족의 아이디를 입력하세요.  
-   *Enter the ID and password. At a phone-route complex, the **Phone-style sign-in** screen appears instead. There, enter the ID of a household member who doesn't use the app, not the one on your phone.*
+4. 아이디와 비밀번호를 입력하세요. **휴대폰 방식 로그인** 화면이 나오면 앱을 쓰지 않는 가족의 아이디를 입력하세요.  
+   *Enter the ID and password. If the **Phone-style sign-in** screen appears, enter the ID of a household member who doesn't use the app.*
 
 이미 등록된 아이디라면 여기서 바로 끝나요.  
 *If the ID is already registered, setup ends here.*
@@ -45,7 +44,7 @@
 | 기기 / Device | 할 수 있는 것 / What works |
 |---|---|
 | 조명, 디밍 조명 / Lights, dimming lights | 켜기, 끄기, 밝기, 색온도 / On, off, brightness, color temperature |
-| 난방 (방별) / Heating (per room) | 켜기, 끄기, 설정 온도. 방 온도 센서와 듀티 사이클도 2.0과 같아요. / On, off, setpoint. Room temperature sensors and the duty cycle work as on 2.0. |
+| 난방 (방별) / Heating (per room) | 켜기, 끄기, 설정 온도. 방 온도 센서와 [듀티 사이클](./iparkapp.md#슬로우-듀티-사이클-제어--slow-duty-cycle-control)도 사용할 수 있어요. / On, off, setpoint. Room temperature sensors and the [duty cycle](./iparkapp.md#슬로우-듀티-사이클-제어--slow-duty-cycle-control) work too. |
 | 대기전력 콘센트 / Standby power outlets | 켜기, 끄기, 사용 전력(W) / On, off, power in watts |
 | 환기 / Ventilation | 끄기, 약, 중, 강 / Off, low, mid, high |
 | 시스템 에어컨 / System air conditioner | 켜기, 끄기, 설정 온도(16~30도). 모드와 풍량은 표시만 해요. / On, off, setpoint (16-30 °C). Mode and fan speed are shown only. |
