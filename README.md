@@ -3,13 +3,13 @@
 > 한국 BESTIN / 현대 IPARK 월패드용 Home Assistant 커스텀 컴포넌트.  
 > *Home Assistant custom component for Korean BESTIN / Hyundai IPARK wallpads.*
 
-이 저장소는 [원본 `lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)을 포크해서 유지보수를 이어 가고 있어요. 자세한 프로젝트 소개는 [ABOUT.md](./ABOUT.md)를 보세요.  
-*This repo forks [the upstream `lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) and carries on its maintenance. See [ABOUT.md](./ABOUT.md) for the full project overview.*
+이 저장소는 [원본 `lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)을 포크해서 새 기능을 추가하고 버그를 고치며 계속 개발하고 있어요. 자세한 프로젝트 소개는 [ABOUT.md](./ABOUT.md)를 보세요.  
+*This repo forks [the upstream `lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) and keeps developing it, with new features and fixes. See [ABOUT.md](./ABOUT.md) for the full project overview.*
 
 ## 목차 / Contents
 
 - [프로젝트 소개 / About](#프로젝트-소개--about)
-- [유지보수 현황 / Maintenance status](#유지보수-현황--maintenance-status)
+- [개발 현황 / Development status](#개발-현황--development-status)
 - [어떤 방식을 선택해야 하나요? / Which method should I pick?](#어떤-방식을-선택해야-하나요--which-method-should-i-pick)
 - [설치 / Installation](#설치--installation)
 - [준비 / Prerequisites (RS-485 only)](#준비--prerequisites-rs-485-only)
@@ -22,10 +22,10 @@
 BESTIN / HDC IPARK 월패드를 Home Assistant에 연결해요. 스마트홈 1.0과 2.0, 베스틴 3.0(아이파크홈), 로컬 RS-485, 예전 iPark 스마트홈 앱을 지원해요.  
 *Connects BESTIN / HDC IPARK wallpads to Home Assistant. Supports Smart Home 1.0 and 2.0, BESTIN 3.0 (아이파크홈), local RS-485 and the old iPark Smarthome app.*
 
-## 유지보수 현황 / Maintenance status
+## 개발 현황 / Development status
 
-원본 [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)의 작업이 v1.1.9 이후로 중단되어, 이 포크 [`dlxmax/ha-bestin-fork`](https://github.com/dlxmax/ha-bestin-fork)가 유지보수를 이어받았어요. 버전별 변경 내용은 [Releases](https://github.com/dlxmax/ha-bestin-fork/releases)에서 볼 수 있어요.  
-*Upstream [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) development stopped after v1.1.9. This fork [`dlxmax/ha-bestin-fork`](https://github.com/dlxmax/ha-bestin-fork) has taken over maintenance. See [Releases](https://github.com/dlxmax/ha-bestin-fork/releases) for what changed in each version.*
+원본 [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)의 개발이 v1.1.9 이후로 중단되어, 이 포크 [`dlxmax/ha-bestin-fork`](https://github.com/dlxmax/ha-bestin-fork)가 이어서 개발하고 있어요. 버그를 고칠 뿐만 아니라 새 기능도 계속 추가해요. 베스틴 3.0과 예전 iPark 앱 연결, 난방 듀티 사이클이 이 포크에서 추가한 기능이에요. 버전별 변경 내용은 [Releases](https://github.com/dlxmax/ha-bestin-fork/releases)에서 볼 수 있어요.  
+*Upstream [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) development stopped after v1.1.9. This fork [`dlxmax/ha-bestin-fork`](https://github.com/dlxmax/ha-bestin-fork) carries on development, adding new features as well as fixing bugs. BESTIN 3.0, the old iPark app connection and the heating duty cycle were all added here. See [Releases](https://github.com/dlxmax/ha-bestin-fork/releases) for what changed in each version.*
 
 - **스마트홈 2.0**: 이 통합을 관리하는 개발자의 집에서 사용하고 있어서, 새 기능이 가장 먼저 추가돼요.  
   ***Smart Home 2.0**: used in the maintainer's own home, so new features land here first.*

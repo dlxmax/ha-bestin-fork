@@ -12,10 +12,10 @@
 | **로컬 RS-485 / Local RS-485** | 월패드 뒷면에 있는 선에 EW11이나 USB-RS485 어댑터로 직접 연결해요.<br>*Taps the wallpad line directly with an EW11 or a USB-to-RS-485 adapter.* | 인터넷이나 서버가 필요 없어요.<br>*No internet or server needed.* | 하드웨어가 필요해요. RS-422 방식을 사용하는 구형 월패드는 신호를 해석하지 못해요.<br>*Needs hardware; older RS-422 wallpads can't be parsed.* |
 | **iPark 스마트홈 앱 (예전) / iPark Smarthome App (old)** | 과거 안드로이드용 iPark 스마트홈 앱과 같은 방식으로 단지 서버와 통신해요.<br>*Talks to the complex server the same way the old Android iPark Smarthome app does.* | 단지 이름만 고르면 돼요.<br>*Just pick your complex by name.* | 이전 앱 서버를 아직 사용하는 구형 단지에서만 작동해요. HDC에서 이러한 서버를 2.0 버전으로 이전하거나 폐쇄하고 있어요.<br>*Only works in older complexes still on the old app server; HDC is moving these to 2.0 or shutting them down.* |
 
-## 유지보수 현황 / Maintenance status
+## 개발 현황 / Development status
 
-원본 [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)의 작업이 v1.1.9 이후로 중단되어, 이 포크가 유지보수를 이어받았어요. 버전별 변경 내용은 [Releases](https://github.com/dlxmax/ha-bestin-fork/releases)에서 볼 수 있어요.  
-*Upstream [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) development stopped after v1.1.9. This fork has taken over maintenance. See [Releases](https://github.com/dlxmax/ha-bestin-fork/releases) for what changed in each version.*
+원본 [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin)의 개발이 v1.1.9 이후로 중단되어, 이 포크가 이어서 개발하고 있어요. 버그를 고칠 뿐만 아니라 새 기능도 계속 추가해요. 베스틴 3.0과 예전 iPark 앱 연결, 난방 듀티 사이클이 이 포크에서 추가한 기능이에요. 버전별 변경 내용은 [Releases](https://github.com/dlxmax/ha-bestin-fork/releases)에서 볼 수 있어요.  
+*Upstream [`lunDreame/ha-bestin`](https://github.com/lunDreame/ha-bestin) development stopped after v1.1.9. This fork carries on development, adding new features as well as fixing bugs. BESTIN 3.0, the old iPark app connection and the heating duty cycle were all added here. See [Releases](https://github.com/dlxmax/ha-bestin-fork/releases) for what changed in each version.*
 
 ## 지원 기기 / Supported devices
 
