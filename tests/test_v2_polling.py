@@ -415,11 +415,11 @@ async def main():
     check("the tick sends on with the wall setpoint unchanged", puts,
           [{"unit": "room2", "state": "on/23"}])
     check("an on is not read back", seen, ["/v2/api/features/thermostat/1/apply"])
-    # 기본 펄스 3분, 50 % → 휴지는 최소 15분. Default 3 min pulse, 50 % → 15 min rest floor.
+    # 기본 펄스 5분, 50 % → 휴지는 최소 15분. Default 5 min pulse, 50 % → 15 min rest floor.
     check("the duty cycle shows as attributes",
           (room2()["duty_cycle_phase"], room2()["duty_cycle_pct"],
            room2()["duty_cycle_valve_open_s"], room2()["duty_cycle_rest_s"]),
-          ("on", 50.0, 180, 900))
+          ("on", 50.0, 300, 900))
     check("a duty-cycled room counts as heating", api._thermostat_heating("room2"), True)
     check("the pulse logs at debug only",
           (len(cap.of(logging.INFO, "Duty cycle: room2=on/23")),

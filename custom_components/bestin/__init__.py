@@ -7,7 +7,7 @@ import re
 from datetime import datetime
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_USERNAME, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.const import CONF_SCAN_INTERVAL, CONF_USERNAME, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -22,7 +22,7 @@ from .const import (
 )
 from .errors import BestinIparkAppError, IparkAppAuthError
 from .hub import BestinHub
-from .iparkapp_const import CONF_IPARKAPP_SITE
+from .iparkapp_const import CONF_IPARKAPP_SITE, DEFAULT_V2_SCAN_INTERVAL
 from .unite3_client import CONF_UNITE3, Unite3AuthError, Unite3Error, Unite3NeedsRegistration
 from .report import (
     FAILED_GATEWAY_KEY,
@@ -546,6 +546,27 @@ def _register_hub_device(hass: HomeAssistant, entry: ConfigEntry, hub: BestinHub
     _merge_main_device_into_hub(hass, entry, hub, hub_device.id)
     _cleanup_legacy_doorlock_subtype(hass, entry, hub, hub_device.id)
     _cleanup_heat_supply_sensors(hass, entry)
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """예전 기본 스캔 간격을 한 번만 바꿔요 / Move the old default interval, once.
+
+    스마트홈 2.0 의 기본값은 30분이었고, 옵션을 저장하면 그 값이 함께 저장됐어요.
+    저장된 30분만 지금 기본값으로 바꾸고, 직접 고른 다른 값은 그대로 둬요.
+    Smart Home 2.0 used to default to 30 minutes, and saving the options stored
+    that. Only a stored 30 moves to today's default; any other value was chosen.
+    """
+    if entry.version == 1 and entry.minor_version < 2:
+        options = dict(entry.options)
+        is_v2 = CONF_SESSION in entry.data and CONF_USERNAME not in entry.data
+        if is_v2 and options.get(CONF_SCAN_INTERVAL) == 30:
+            options[CONF_SCAN_INTERVAL] = DEFAULT_V2_SCAN_INTERVAL
+            LOGGER.info(
+                "Smart Home 2.0 scan interval changed from 30 to %s minutes",
+                DEFAULT_V2_SCAN_INTERVAL,
+            )
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=2)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

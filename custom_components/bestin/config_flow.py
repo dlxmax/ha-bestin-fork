@@ -127,6 +127,7 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for BESTIN."""
 
     VERSION = 1
+    MINOR_VERSION = 2
     data: dict[str, Any] = {}
 
     @staticmethod

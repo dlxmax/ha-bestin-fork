@@ -211,12 +211,13 @@ SEND_RETRY_S = (60, 120, 300)
 # 확인 읽기를 기다리는 시간 / How long to wait for the check read.
 REFRESH_TIMEOUT_S = 20
 
-# 기본 밸브 열림 시간 (분). 배관 물이 한 번 바뀌는 시간 정도예요.
-# Default valve open time in minutes, about one loop flush. A measured district-heated
-# flat (KJACR 26(12) 2014: 10.2 L/min, 39-97 m loops of 16 mm pipe) flushes
-# one loop alone in 1-2 min and all loops together in about 6 min, so
-# 3 min is about one flush alone and under one flush when rooms overlap.
-DEFAULT_PULSE_MIN = 3
+# 기본 밸브 열림 시간 (분). 여러 방이 함께 열릴 때 배관 물이 한 번 바뀌는
+# 시간보다 조금 짧아요.
+# Default valve open time in minutes, just under one loop flush when rooms
+# overlap. Calculated, not measured: with the figures published for one
+# district-heated flat (KJACR 26(12) 2014: 10.2 L/min, 39-97 m loops of 16 mm
+# pipe), one loop alone flushes in 1-2 min and all loops together in about 6.
+DEFAULT_PULSE_MIN = 5
 PULSE_MIN_RANGE = (2, 30)
 
 

@@ -145,13 +145,13 @@ def restarted(ago_s, heating=True):
     return c, sent
 
 
-c, sent = restarted(240)
-check("pulse 4 min ago: resting", c.rooms[1].last_sent_phase, False)
+c, sent = restarted(360)
+check("pulse 6 min ago: resting", c.rooms[1].last_sent_phase, False)
 asyncio.run(c._tick())
 check("  ...no pulse on the first tick", sent, [])
 check("  ...rest counted from the pulse's end",
       round((c.rooms[1].phase_started_at - NOW).total_seconds()),
-      c.pulse_for(1) - 240)
+      c.pulse_for(1) - 360)
 
 c, sent = restarted(None)
 asyncio.run(c._tick())
@@ -166,19 +166,19 @@ c, sent = restarted(4 * 3600)
 asyncio.run(c._tick())
 check("rest long over: pulses at once", sent, [(1, "on/24")])
 
-c, sent = restarted(240)
+c, sent = restarted(360)
 c.wall_report(1, False, 22.0)
 check("wallpad agrees: kept", (c.rooms[1].last_sent_phase, c.rooms[1].sent), (False, (False, 22.0)))
 asyncio.run(c._tick())
 check("  ...still resting", sent, [])
 
-c, sent = restarted(240)
+c, sent = restarted(360)
 c.wall_report(1, True, 22.0)
 check("wallpad disagrees: decide afresh", c.rooms[1].last_sent_phase, None)
 asyncio.run(c._tick())
 check("  ...which pulses", sent, [(1, "on/22")])
 
-c, sent = restarted(240, heating=False)
+c, sent = restarted(360, heating=False)
 check("a room that was off ignores the pulse time",
       (c.rooms[1].paused, c.rooms[1].last_sent_phase), (True, None))
 

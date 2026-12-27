@@ -224,7 +224,7 @@
                     "scan_interval": "⚠ Short intervals can get the account blocked. Each device is read once per interval.",
                     "car_poll": "Fires an event with the plate when a car enters or leaves. Pick every 2 minutes if an automation uses it. ⚠ Every 2 minutes adds 30 requests an hour, which can get the account blocked.",
                     "energy_reads": "Once a day reads at 00:10, then hourly while the figures haven't changed (up to 6 times). Electricity today is then unavailable.",
-                    "frequent_reads": "Other devices are read every scan interval, heating rooms every 30 minutes (every 2 hours when off or on a room sensor). Too many requests can get the account blocked. With these settings: about {calls_per_hour} requests an hour; the last hour: {calls_last_hour}.",
+                    "frequent_reads": "Other devices are read every scan interval, heating rooms every 30 minutes when on and every 2 hours when off. A duty-cycled room is read after each pulse. Too many requests can get the account blocked. With these settings: about {calls_per_hour} requests an hour; the last hour: {calls_last_hour}.",
                     "frequent_minutes": "⚠ Short intervals can get the account blocked. At 5 minutes, each device above adds 12 requests an hour; at 15 minutes, 4.",
                     "skip_reads": "Never read, not even at startup. A device whose entities are all disabled isn't read either."
                 }

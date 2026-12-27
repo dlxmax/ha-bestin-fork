@@ -71,11 +71,11 @@ def read(c, room, temp, setpoint=WALL_SP):
 
 
 # --- pulse length option ----------------------------------------------------
-check("default pulse is 3 min", make()[0].pulse_s, 180)
+check("default pulse is 5 min", make()[0].pulse_s, 300)
 check("option sets the pulse", make(12)[0].pulse_s, 720)
 check("too short is clamped to 2 min", make(0.5)[0].pulse_s, 120)
 check("too long is clamped to 30 min", make(90)[0].pulse_s, 1800)
-check("junk falls back to the default", make("x")[0].pulse_s, 180)
+check("junk falls back to the default", make("x")[0].pulse_s, 300)
 
 # --- rest formula -----------------------------------------------------------
 c, _ = make(8)
@@ -237,7 +237,7 @@ check("a read matching the pulse changes nothing", c.rooms[1].last_sent_phase, T
 
 c, sent = running()
 c.set_setpoint(1, 23.0)
-age(c, 1, 180)
+age(c, 1, 300)
 tick(c)
 sent.clear()
 c.wall_report(1, False, 25.0)   # the off took
@@ -246,7 +246,7 @@ tick(c)
 check("on at the wall during a rest starts a pulse", sent, [(1, "on/25")])
 
 c, sent = running()
-age(c, 1, 180)
+age(c, 1, 300)
 tick(c)
 sent.clear()
 c.wall_report(1, False, 27.0)
@@ -322,7 +322,7 @@ def past(c, seconds):
 c, sent, reads, wall = with_server()
 tick(c)
 check("an on goes out with no read before or after", (sent, reads), (["on/25"], []))
-age(c, 1, 180)
+age(c, 1, 300)
 tick(c)
 check("the off goes out with no read before it", (sent[-1], reads), ("off/25", []))
 past(c, 60)
@@ -333,7 +333,7 @@ check("  ...and only one", reads, [1])
 
 c, sent, reads, wall = with_server()
 tick(c)
-age(c, 1, 180)
+age(c, 1, 300)
 wall["drop"] = 1   # the server ignores the off
 tick(c)
 past(c, 60)
@@ -346,7 +346,7 @@ check("  ...and checked again", (len(reads), c.rooms[1].confirmed, wall["state"]
 
 c, sent, reads, wall = with_server()
 tick(c)
-age(c, 1, 180)
+age(c, 1, 300)
 wall["drop"] = 9   # the server ignores every write
 tick(c)
 for _ in range(4):
@@ -357,7 +357,7 @@ check("an ignored off: one resend, then it waits for the next command",
 
 c, sent, reads, wall = with_server()
 tick(c)
-age(c, 1, 180)
+age(c, 1, 300)
 tick(c)
 past(c, 60)
 tick(c)                        # the check read confirms the off
@@ -404,7 +404,7 @@ link["up"] = False
 age(c, 1, 60)
 tick(c)
 check("  ...a running pulse isn't cut short", c_sent, ["on/25"])
-age(c, 1, 180)
+age(c, 1, 300)
 fails["n"] = 1
 tick(c)
 check("  ...the closing off still goes out", c_sent, ["on/25", "off/25"])
@@ -447,7 +447,7 @@ c, sent = acked_room()
 tick(c)
 check("RS-485 pulse goes out", sent, ["on/25"])
 check("  ...no check read is booked", c.rooms[1].check_at, None)
-age(c, 1, 180)
+age(c, 1, 300)
 tick(c)
 check("RS-485 off goes out", sent[-1], "off/25")
 check("  ...no check read after the off either", c.rooms[1].check_at, None)
