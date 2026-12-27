@@ -111,7 +111,7 @@
             },
             "unite3": {
                 "title": "BESTIN 3.0 / 아이파크홈",
-                "description": "Signs in the way the official app does. Pick the app you use. The next screen lists the complexes on the 3.0 server. This connection is new (alpha).{report}",
+                "description": "Signs in the way the official app does. Pick the app you use. The next screen lists the complexes on the 3.0 server.{report}",
                 "data": {
                     "app": "App"
                 }

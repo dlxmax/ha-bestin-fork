@@ -1,8 +1,5 @@
 # 베스틴 3.0 / 아이파크홈 연동 가이드 / BESTIN 3.0 / 아이파크홈 Integration Guide
 
-> 알파 버전이에요. 아직 실제 단지에서 확인 중이에요. 문제가 있으면 진단 정보를 받아 이슈에 올려 주세요.  
-> *This is an alpha. It is still being checked in a real complex. If something goes wrong, download the diagnostics and attach them to an issue.*
-
 이 옵션은 베스틴스마트홈3.0 앱이나 아이파크홈 앱을 쓰는 단지용이에요. 공식 앱과 같은 방식으로 HDC 3.0 서버에 로그인해요. 기기 변화는 MQTT로 바로 받아요.  
 *This option is for complexes that use the 베스틴스마트홈3.0 app or the 아이파크홈 app. It signs in to the HDC 3.0 server the way the official apps do, and receives device changes right away over MQTT.*
 

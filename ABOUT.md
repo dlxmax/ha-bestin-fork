@@ -1,13 +1,14 @@
 # 프로젝트 소개 / About
 
-**ha-bestin-fork**는 한국 BESTIN / HDC IPARK 월패드를 [Home Assistant](https://www.home-assistant.io/)에 연결하는 커스텀 컴포넌트예요. 연결 방식은 세 가지가 있고, 단지와 환경에 맞는 것을 고르면 돼요.  
-*ha-bestin-fork is a Home Assistant custom component for Korean BESTIN / HDC IPARK wallpads. There are three connection methods; pick the one that fits your complex and setup.*
+**ha-bestin-fork**는 한국 BESTIN / HDC IPARK 월패드를 [Home Assistant](https://www.home-assistant.io/)에 연결하는 커스텀 컴포넌트예요. 연결 방식은 네 가지가 있고, 단지와 환경에 맞는 것을 고르면 돼요.  
+*ha-bestin-fork is a Home Assistant custom component for Korean BESTIN / HDC IPARK wallpads. There are four connection methods; pick the one that fits your complex and setup.*
 
 ## 방식 비교 / Method comparison
 
 | 방식 / Method | 무엇을 하는가 / What it does | 장점 / Pros | 단점 / Cons |
 |---|---|---|---|
 | **IPARK 스마트홈 연동 / IPARK Smart Home integration** | 아이파크 스마트홈 앱이 사용하는 단지 서버와 통신해요(1.0 / 2.0).<br>*Talks to the complex server the iPark Smart Home app uses (1.0 / 2.0).* | 하드웨어가 필요 없어요. 2.0 버전은 앱 아이디와 비밀번호로 로그인해요.<br>*No hardware; 2.0 logs in with your app ID and password.* | 단지 서버가 정상 작동하고 있어야 해요. 서버가 기기를 읽지 못하면 해당 기기는 갱신되지 않아요.<br>*Needs the complex server online; a device the server can't read doesn't update.* |
+| **베스틴 3.0 / 아이파크홈 앱 / BESTIN 3.0 / 아이파크홈 app** | 베스틴스마트홈 3.0 앱이나 아이파크홈 앱을 쓰는 단지에서, 공식 앱과 같은 방식으로 HDC 3.0 서버에 로그인하고 기기 변화를 MQTT로 받아요.<br>*For complexes that use the BESTIN Smart Home 3.0 or iPark Home app. Signs in to the HDC 3.0 server the way the official apps do and receives device changes over MQTT.* | 태블릿 방식으로 로그인하면 휴대폰 앱은 로그아웃되지 않아요.<br>*Signs in as a tablet where the complex allows it, so the phone app stays logged in.* | 태블릿을 받지 않는 단지는 휴대폰 방식으로 로그인해서 앱을 쓰지 않는 가족의 아이디가 필요해요. 에너지 사용량, 입출차, 도어락은 아직 없고, 커튼, 루버, 공동현관은 확인 중이에요.<br>*Where the complex takes no tablets, it signs in as a phone and needs the ID of a household member who doesn't use the app. Energy use, car entries and the door lock are not yet available; curtains, the louver and lobby doors are still being checked.* |
 | **로컬 RS-485 / Local RS-485** | 월패드 뒷면에 있는 선에 EW11이나 USB-RS485 어댑터로 직접 연결해요.<br>*Taps the wallpad line directly with an EW11 or a USB-to-RS-485 adapter.* | 인터넷이나 서버가 필요 없어요.<br>*No internet or server needed.* | 하드웨어가 필요해요. RS-422 방식을 사용하는 구형 월패드는 신호를 해석하지 못해요.<br>*Needs hardware; older RS-422 wallpads can't be parsed.* |
 | **iPark 스마트홈 앱 (예전) / iPark Smarthome App (old)** | 과거 안드로이드용 iPark 스마트홈 앱과 같은 방식으로 단지 서버와 통신해요.<br>*Talks to the complex server the same way the old Android iPark Smarthome app does.* | 단지 이름만 고르면 돼요.<br>*Just pick your complex by name.* | 이전 앱 서버를 아직 사용하는 구형 단지에서만 작동해요. HDC에서 이러한 서버를 2.0 버전으로 이전하거나 폐쇄하고 있어요.<br>*Only works in older complexes still on the old app server; HDC is moving these to 2.0 or shutting them down.* |
 

@@ -111,7 +111,7 @@
             },
             "unite3": {
                 "title": "베스틴 3.0 / 아이파크홈 / BESTIN 3.0 / 아이파크홈",
-                "description": "공식 앱과 같은 방식으로 로그인해요. 사용하시는 앱을 선택해 주세요. 다음 화면에서 3.0 서버에 있는 단지 목록을 보여 드려요. 새로 추가된 연결 방식(알파)이에요.\n\nSigns in the way the official app does. Pick the app you use. The next screen lists the complexes on the 3.0 server. This connection is new (alpha).{report}",
+                "description": "공식 앱과 같은 방식으로 로그인해요. 사용하시는 앱을 선택해 주세요. 다음 화면에서 3.0 서버에 있는 단지 목록을 보여 드려요.\n\nSigns in the way the official app does. Pick the app you use. The next screen lists the complexes on the 3.0 server. This connection is new (alpha).{report}",
                 "data": {
                     "app": "앱 / App"
                 }
