@@ -37,7 +37,7 @@ iPark 스마트홈 앱에서 사용하는 아이디와 비밀번호를 입력하
 |---|---|
 | 거실 조명, 각실 조명 / Living-room and per-room lights | 켜기, 끄기 / On, off |
 | 콘센트 / Outlets | 켜기, 끄기, 대기전력 자동 차단 / On, off, standby cutoff |
-| 난방 / Heating | 방별 켜기, 끄기, 설정 온도(1°C 단위) / Per-room on, off, setpoint (1 °C steps) |
+| 난방 / Heating | 방별 켜기, 끄기, 설정 온도(1°C 단위, 듀티 사이클 방은 0.5°C) / Per-room on, off, setpoint (1 °C steps, 0.5 °C on a duty-cycled room) |
 | 가스 밸브 / Gas valve | 닫기 전용 / Close only |
 | 환기 / Ventilation | 켜기, 끄기, 풍량(약, 중, 강) / On, off, speed (low, mid, high) |
 | 외출 모드 / Away mode | 상태만 표시 / Status only |
@@ -105,8 +105,8 @@ RS-485, 스마트홈 1.0, iPark 스마트홈 앱, 베스틴 3.0, 스마트홈 2.
   *The valve opens only while the wallpad's setpoint is above the temperature it reads. If it isn't, the log warns and the `duty_cycle_wall_setpoint_low` attribute appears; raise the setpoint then.*
 - 월패드에서 끄면 프리셋이 멈추고(동파 방지는 계속돼요), 켜면 다시 작동해요. 온도를 바꿔도 HA의 목표 온도는 바뀌지 않아요. 외출과 동파 방지에서는 온도를 바꾸면 프리셋이 끝나고 월패드가 제어해요.  
   *Off at the wallpad pauses the preset (Frost keeps running) and on resumes it. Changing the temperature there leaves HA's target alone. On Away and Frost, a temperature change ends the preset and the wallpad takes over.*
-- 월패드에서 바꾼 내용은 다음 읽기에 반영돼요. 스마트홈 2.0에서는 다음 펄스가 끝난 뒤이고, 펄스가 없으면 최대 2시간이 걸려요. 스마트홈 1.0과 iPark 스마트홈 앱에서는 최대 5분이 걸려요.  
-  *A change at the wallpad shows up on the next read: on Smart Home 2.0 after the next pulse, or within 2 hours if there are none; on Smart Home 1.0 and the iPark Smarthome App within 5 minutes.*
+- 월패드에서 바꾼 내용은 다음 읽기에 반영돼요. 스마트홈 2.0에서는 다음 펄스가 끝난 뒤이고, 펄스가 없으면 최대 2시간이 걸려요. 스마트홈 1.0과 iPark 스마트홈 앱에서는 최대 5분이 걸려요. 베스틴 3.0과 RS-485에서는 바로 반영돼요.  
+  *A change at the wallpad shows up on the next read: on Smart Home 2.0 after the next pulse, or within 2 hours if there are none; on Smart Home 1.0 and the iPark Smarthome App within 5 minutes; on BESTIN 3.0 and RS-485 right away.*
 
 ### 자동화 / Automations: Blueprints
 

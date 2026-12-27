@@ -112,7 +112,7 @@ BESTIN / HDC IPARK 월패드를 Home Assistant에 연결해요. 스마트홈 1.0
 |---|---|
 | 조명 / Lights | 켜기, 끄기, 디밍, 색온도 / On, off, dimming, color temperature |
 | 콘센트 / Outlets | 켜기, 끄기, 실시간 사용량, 대기전력 자동 차단 / On, off, live usage, standby auto-cutoff |
-| 난방 / Heating | 방별 온도조절기. 설정 온도는 0.5°C 단위이고, 예전 iPark 앱은 1°C 단위, 스마트홈 2.0은 단지가 허용하는 단위예요. / A thermostat per room. Setpoints move in 0.5 °C steps, 1 °C on the old iPark app, or whatever step the complex accepts on Smart Home 2.0. |
+| 난방 / Heating | 방별 온도조절기. 설정 온도는 0.5°C 단위이고, 예전 iPark 앱은 1°C 단위, 스마트홈 2.0은 단지가 허용하는 단위예요. 듀티 사이클을 쓰는 방은 모두 0.5°C 단위예요. / A thermostat per room. Setpoints move in 0.5 °C steps, 1 °C on the old iPark app, or whatever step the complex accepts on Smart Home 2.0. Duty-cycled rooms always use 0.5 °C steps. |
 | 환기 / Ventilation | 풍량 조절, 자연 환기(RS-485) / Fan speeds, natural ventilation (RS-485) |
 | 가스 밸브 / Gas valve | 닫기 전용 / Close only |
 | 도어락 / Door lock | 스마트홈 2.0은 잠그기만 할 수 있고, 1.0과 예전 iPark 앱은 상태만 보여 줘요. RS-485는 스위치예요. 베스틴 3.0은 지원하지 않아요. / Lock only on Smart Home 2.0, status only on 1.0 and the old iPark app, a switch on RS-485. Not on BESTIN 3.0. |

@@ -63,8 +63,24 @@
 차량 입출차와 도어락은 아직 지원하지 않아요. 외출 모드 설정은 월패드에서만 할 수 있어요.  
 *Not yet: car entries and the door lock. Away mode can only be set at the wallpad.*
 
+## 읽는 간격 / How often it reads
+
+기기의 상태가 바뀌면 서버가 바로 알려 줘요. 놓친 변화가 있을 때를 대비해서 전체 상태도 주기적으로 다시 읽어요.  
+*The server reports device changes right away. Everything is also read again at intervals, in case a change was missed.*
+
+- **기기**: 스캔 간격(기본 30분)마다 읽어요. 옵션에서 바꿀 수 있지만, 변화는 바로 반영되니 줄일 필요가 없어요.  
+  ***Devices**: once per scan interval (30 minutes by default). You can change it in the options, but changes arrive right away, so there is no need to shorten it.*
+- **난방**: 켜진 방은 5분, 꺼진 방은 30분마다 읽어요.  
+  ***Heating**: every 5 minutes for a room that is on, every 30 for one that is off.*
+- **에너지**: 매시 10분에 읽어요.  
+  ***Energy**: at 10 past each hour.*
+
 ## 문제 해결 / Troubleshooting
 
+- **비밀번호를 바꿨어요:** HA가 다시 로그인하라고 알려 주면 새 비밀번호를 입력하세요. 항목의 ⋮ 메뉴에서 **재구성**을 선택해도 돼요.  
+  ***You changed the password:** enter the new one when HA asks you to log in again, or pick **Reconfigure** in the entry's ⋮ menu.*
+- **엔티티가 '사용할 수 없음'이에요:** 서버와 연결이 5분 넘게 끊긴 상태예요. 다시 연결되면 자동으로 복구돼요.  
+  ***Entities are unavailable:** the connection to the server has been down for more than 5 minutes. They recover on their own once it is back.*
 - **원격 제어가 거절돼요:** 월패드에서 원격 제어가 허용되어 있는지 확인하세요.  
   ***Remote control is refused:** check that the wallpad allows remote control.*
 - **"the HA registration is gone" 오류:** 월패드에서 등록이 삭제됐어요. 통합구성요소를 지우고 다시 추가하세요.  

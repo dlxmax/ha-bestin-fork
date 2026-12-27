@@ -85,6 +85,10 @@ HDC는 예전 단지 서버를 하나씩 2.0으로 옮기고 있어요. 예전 �
   *Pick only devices that need it under **Devices to read often** in the options. At the default 5 minutes, each adds 12 requests an hour. The options screen shows your requests per hour.*
 - 서버가 거절하면(401, 403, 429) 5분에서 최대 1시간까지 요청을 멈춰요. 열린 밸브를 닫는 명령만 보내요.  
   *If the server refuses (401, 403, 429), requests pause for 5 minutes, up to an hour if it keeps refusing. Only a command that closes an open valve still goes out.*
+- 한 번도 응답하지 않은 기기는 5번 실패하면 HA를 다시 시작할 때까지 읽지 않아요. 난방은 약 1시간마다 다시 확인해요.  
+  *A device that has never answered is not read again after 5 failed tries, until HA restarts. Heating is still checked about once an hour.*
+- 서버가 5분 넘게 응답하지 않으면 HA 알림이 뜨고 엔티티가 '사용할 수 없음'으로 바뀌어요. 서버가 다시 응답하면 자동으로 복구돼요.  
+  *If the server doesn't answer for more than 5 minutes, HA shows a notification and entities become unavailable. They recover on their own once it answers.*
 
 지금 상태를 바로 보고 싶으면 BESTIN 기기의 **지금 새로 읽기** 버튼을 누르세요. 조명, 난방, 도어락, 환기 같은 기기를 한 번씩 읽어요. 자동화에서도 쓸 수 있어서, 예를 들어 집에 도착했을 때 누르게 할 수 있어요. 버튼은 5분에 한 번만 작동하고, 서버가 거절해서 멈춘 동안에는 요청을 보내지 않고 이유를 알려 줘요. 에너지와 차량 기록, 읽지 않기로 한 기기는 읽지 않아요.  
 *To see the current state right away, press **Refresh now** on the BESTIN device. It reads devices such as lights, heating, door lock and ventilation once each. It works in automations too, for example when you get home. It works once every 5 minutes; while reads are paused after a refusal it sends nothing and says why. It doesn't read energy, car entries or devices set not to be read.*
@@ -163,6 +167,9 @@ HDC는 예전 단지 서버를 하나씩 2.0으로 옮기고 있어요. 예전 �
 기록은 활동(로그북)에도 차량 번호와 함께 남아요. 처음 설정할 때와 HA가 꺼져 있던 동안의 기록도 나중에 채워지는데, 이때도 이벤트가 발생해요. 그래서 자동화에서는 time으로 최근 기록인지 확인해야 해요. 아래 예시는 5분 이내의 기록에만 반응하니, **2분마다**로 설정하고 사용하세요.  
 *Records also show in Activity (the logbook) with the plate. Older records are filled in on first setup and after HA has been off, and those fire events too, so automations should check time to make sure the record is recent. The example below only reacts to records from the last 5 minutes, so use it with **Every 2 minutes**.*
 
+엔티티 ID는 `event.bestin_car`처럼 다를 수 있으니, 아래 예시에는 내 엔티티 ID를 넣으세요.  
+*Your entity ID may differ (for example `event.bestin_car`), so put your own in the example.*
+
 ```yaml
 triggers:
   - trigger: state
@@ -181,8 +188,8 @@ conditions:
 
 [![Open in HA / HA에서 열기](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdlxmax%2Fha-bestin-fork%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fbestin%2Fcar_arrival_lights.yaml)
 
-활동에 차량 번호 없이 '입차'나 '사용할 수 없음'만 적힌 줄을 숨기려면, `configuration.yaml`의 `recorder:` > `exclude:` > `entities:`에 `event.bestin_parking`을 추가하세요. 차량 번호는 로그와 문제 신고에 남지 않아요.  
-*To hide the Activity rows that only say "entered" or "unavailable", add `event.bestin_parking` under `recorder:` > `exclude:` > `entities:` in `configuration.yaml`. Plates never appear in the log or in problem reports.*
+활동에 차량 번호 없이 '입차'나 '사용할 수 없음'만 적힌 줄을 숨기려면, `configuration.yaml`의 `recorder:` > `exclude:` > `entities:`에 차량 이벤트 엔티티(예: `event.bestin_parking`)를 추가하세요. 차량 번호는 로그와 문제 신고에 남지 않아요.  
+*To hide the Activity rows that only say "entered" or "unavailable", add your car event entity (such as `event.bestin_parking`) under `recorder:` > `exclude:` > `entities:` in `configuration.yaml`. Plates never appear in the log or in problem reports.*
 
 ### Version 1.0
 
