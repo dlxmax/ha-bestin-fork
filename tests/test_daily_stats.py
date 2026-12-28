@@ -102,6 +102,13 @@ check("heating is open", ds.valve_open({"hvac_action": "heating"}), True)
 check("phase on is open", ds.valve_open({"duty_cycle_phase": "on"}), True)
 check("idle is shut", ds.valve_open({"hvac_action": "idle", "duty_cycle_phase": "off"}), False)
 check("unavailable is shut", ds.valve_open({}), False)
+# A pulse whose wall setpoint isn't above the wallpad's reading opens nothing.
+check("blocked pulse is shut", ds.valve_open({
+    "hvac_action": "heating", "duty_cycle_phase": "on",
+    "duty_cycle_wall_setpoint": 23.0, "duty_cycle_wall_setpoint_low": True}), False)
+check("pulse with room to open is open", ds.valve_open({
+    "hvac_action": "heating", "duty_cycle_phase": "on",
+    "duty_cycle_wall_setpoint": 24.0}), True)
 
 # Daily electricity rows: 01 is electricity; bad rows are skipped.
 rows = [

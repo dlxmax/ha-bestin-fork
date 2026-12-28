@@ -134,7 +134,14 @@ def daily_electricity(rows: Any) -> dict[date, float]:
 
 
 def valve_open(attributes: dict[str, Any]) -> bool:
-    """이 기록에서 밸브가 열렸나 / Was the valve open in this row?"""
+    """이 기록에서 밸브가 열렸나 / Was the valve open in this row?
+
+    월패드 설정 온도가 월패드 온도보다 높지 않은 펄스는 밸브를 못 열어서 세지 않아요.
+    A pulse whose wall setpoint isn't above the wallpad's reading doesn't
+    open the valve, so it isn't counted.
+    """
+    if attributes.get("duty_cycle_wall_setpoint_low"):
+        return False
     return (
         attributes.get("hvac_action") == "heating"
         or attributes.get("duty_cycle_phase") == "on"

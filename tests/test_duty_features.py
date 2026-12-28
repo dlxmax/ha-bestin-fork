@@ -122,6 +122,24 @@ st.sensor_temp = 21.3
 st.trim_c = dc.TRIM_MAX_C
 c._update_trim(st, t + timedelta(hours=5, seconds=60))
 check("clamped at max", st.trim_c, dc.TRIM_MAX_C)
+# blocked by the wall setpoint: no build-up, but it may still come down
+tb = t + timedelta(hours=5, seconds=90)
+kept = dict(vars(st))
+target = c.target_for(st)
+st.wall_low = True
+st.trim_c = 0.2
+st.sensor_temp = target - 0.3
+c._update_trim(st, tb)
+check("blocked and cold: held", st.trim_c, 0.2)
+st.sensor_temp = target + 0.3
+c._update_trim(st, tb + timedelta(seconds=30))
+check("blocked and warm: comes down", st.trim_c < 0.2, True)
+st.wall_low = False
+low = st.trim_c
+st.sensor_temp = target - 0.3
+c._update_trim(st, tb + timedelta(seconds=60))
+check("open again: builds", st.trim_c > low, True)
+vars(st).update(kept)
 # away: no trim in duty
 c.set_preset(1, "away")
 st = c.rooms[1]

@@ -1827,6 +1827,11 @@ class DutyCycleController:
         error = self.target_for(state) - temp
         if abs(error) > TRIM_GATE_C:
             return
+        if state.wall_low and error > 0:
+            # 월패드 설정 온도에 막혀 못 데우는 중이에요. 줄이기만 해요.
+            # The wall setpoint is blocking the pulses, so the shortfall says
+            # nothing about the duty: only let the trim come down.
+            return
         dt = min(max((now - last).total_seconds(), 0.0), TRIM_MAX_STEP_S)
         state.trim_c = max(
             -TRIM_MAX_C, min(TRIM_MAX_C, state.trim_c + error * dt / TRIM_TAU_S)
