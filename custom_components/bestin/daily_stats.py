@@ -284,16 +284,19 @@ class ValveOpenTime:
         start = start.replace(minute=0, second=0, microsecond=0)
         changes = await self._load_changes(entity_ids, start)
         intervals = open_intervals(changes, now)
-        hours = minutes_per_hour(intervals, start, now)
         if last is None:
             # 처음엔 밸브가 처음 열린 날부터 써요 (그 전은 모르는 시간이에요).
+            # 시간을 세기 전에 시작을 옮겨요: 기록 보관 기간(purge_keep_days)이
+            # 길면 빈 시간이 수십만 개라 이벤트 루프가 멈춰요.
             # The first run starts at the day the valves first opened: before
-            # that the wallpad ran them and nothing was recorded.
+            # that the wallpad ran them and nothing was recorded. Move the
+            # start before counting: with a long purge_keep_days the empty
+            # hours number in the hundreds of thousands and block the event loop.
             if not intervals:
                 self.today_min = 0.0
                 return self.today_min
-            first_day = dt_util.start_of_local_day(intervals[0][0])
-            hours = [h for h in hours if h[0] >= first_day]
+            start = dt_util.start_of_local_day(intervals[0][0])
+        hours = minutes_per_hour(intervals, start, now)
         # 시간 행은 빈틈없이 이어져서 바로 전 시간이면 돼요.
         # Hour rows run without gaps, so the hour before is enough.
         base = (
