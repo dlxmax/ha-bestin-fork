@@ -198,6 +198,27 @@ check("hour rows up to the current hour", points[-1][0], at(14))
 check("yesterday's pulse counted", [p for p in points if p[0] == at(8, day=12)][0][1], 3.0)
 check("sum at the end", points[-1][2], 9.0)
 
+# A long purge_keep_days: only the hours from the first valve day are counted,
+# not every hour kept (100 years of them would block the event loop).
+fake_recorder.get_instance = lambda hass: types.SimpleNamespace(keep_days=36500)
+real_minutes_per_hour = ds.minutes_per_hour
+counted = []
+
+
+def spy_minutes_per_hour(intervals, start, end):
+    counted.append(start)
+    # Don't walk 100 years here when the fix is missing.
+    return real_minutes_per_hour(intervals, max(start, at(0, day=1)), end)
+
+
+ds.minutes_per_hour = spy_minutes_per_hour
+written.clear()
+today = asyncio.run(tracker.async_update())
+ds.minutes_per_hour = real_minutes_per_hour
+check("long history: hours counted from the first valve day", counted, [at(0, day=12)])
+check("  ...same minutes today", today, 6.0)
+check("  ...same rows", [w for w in written if w[0] == "write"][0][2] == points, True)
+
 # Later runs: from the hour before midnight, carrying the stored sum.
 state["last"] = at(14)
 written.clear()
