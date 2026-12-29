@@ -92,8 +92,14 @@ async def seed_room_history(
     start = datetime.now(timezone.utc) - timedelta(hours=24)
 
     def _load(entity_id: str) -> list[State]:
-        return history.state_changes_during_period(
-            hass, start, None, entity_id, include_start_time_state=True
+        # 월패드 온도는 속성이라 속성만 바뀐 기록도 읽어야 해요.
+        # state_changes_during_period 는 그런 기록을 빼요.
+        # The wallpad temperature is an attribute, so rows where only an
+        # attribute changed are needed; state_changes_during_period skips them.
+        return history.get_significant_states(
+            hass, start, None, [entity_id],
+            include_start_time_state=True,
+            significant_changes_only=False,
         ).get(entity_id, [])
 
     try:
