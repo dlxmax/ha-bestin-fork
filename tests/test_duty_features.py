@@ -103,17 +103,18 @@ near("30 s of 0.2 C error", st.trim_c, 0.2 * 30 / dc.TRIM_TAU_S, 1e-3)
 t = t0 + timedelta(seconds=30)
 for _ in range(int(8 * 3600 / 30)):
     t += timedelta(seconds=30)
+    st.sensor_at = t
     c._update_trim(st, t)
 near("8 h at 0.2 under -> ~0.2 trim", st.trim_c, 0.2, 0.01)
 base = (22.0 - st.control_temp) / profile.proportional_band_c * 100
 check("trim raises duty", c._compute_duty(st, profile) > base, True)
 # a big gap counts as TRIM_MAX_STEP_S only
 before = st.trim_c
+st.sensor_at = t + timedelta(hours=5)
 c._update_trim(st, t + timedelta(hours=5))
 near("long gap capped", st.trim_c - before, 0.2 * dc.TRIM_MAX_STEP_S / dc.TRIM_TAU_S, 1e-3)
 # far from target: hold
 st.sensor_temp = 20.0
-st.sensor_at = datetime.now()
 before = st.trim_c
 c._update_trim(st, t + timedelta(hours=5, seconds=30))
 check("held outside gate", st.trim_c, before)
@@ -139,6 +140,25 @@ low = st.trim_c
 st.sensor_temp = target - 0.3
 c._update_trim(st, tb + timedelta(seconds=60))
 check("open again: builds", st.trim_c > low, True)
+# a quiet sensor: held both ways while estimating, builds again once it reports
+tq = tb + timedelta(hours=3)
+for name, temp in (("cold", target - 0.3), ("warm", target + 0.3)):
+    st.sensor_temp = temp
+    st.sensor_at = tq - timedelta(hours=2)
+    st.trim_at = tq - timedelta(seconds=30)
+    st.trim_c = 0.2
+    c._update_trim(st, tq)
+    check(f"estimating and {name}: held", st.trim_c, 0.2)
+st.sensor_temp = target - 0.3
+st.sensor_at = tq
+c._update_trim(st, tq + timedelta(seconds=30))
+near("reporting again: builds, no catch-up", st.trim_c, 0.2 + 0.3 * 30 / dc.TRIM_TAU_S, 1e-6)
+# a room with no sensor runs on the wallpad and still trims
+st.sensor_temp = st.sensor_at = None
+st.current_temp = target - 0.3
+low = st.trim_c
+c._update_trim(st, tq + timedelta(seconds=60))
+check("no sensor: builds", st.trim_c > low, True)
 vars(st).update(kept)
 # away: no trim in duty
 c.set_preset(1, "away")

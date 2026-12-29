@@ -211,6 +211,46 @@ check("estimate at target: no duty", c9._compute_duty(st9, profile), 0.0)
 st9.sensor_at = datetime.now()
 check("fresh cold sensor: duty", c9._compute_duty(st9, profile) > 0, True)
 
+# Back from unavailable at the same value: maybe cached, so wait for one more
+# report. The room was 21.0 seven hours ago; the wallpad estimate says 20.0.
+def back(value):
+    c, st = learned()
+    c.upsert_current_temp(5, 22.0, now=NOW - 40 * M)
+    st.sensor_temp, st.sensor_at = 21.0, NOW - 7 * H
+    c.set_sensor_temp(5, None)
+    c.set_sensor_temp(5, value, at=NOW - 20 * M)
+    return c, st
+
+
+c10, st10 = back(21.0)
+taught = len(st10.offset_samples)
+gaps = len(st10.report_gaps)
+check("cached value back: report time stays", st10.sensor_at, NOW - 7 * H)
+check("  ...still estimating", st10.uses_estimate(NOW), True)
+c10.set_sensor_temp(5, 21.0, at=NOW - 20 * M)
+check("  ...polling the same report again changes nothing", st10.sensor_at, NOW - 7 * H)
+check("  ...and teaches nothing", (len(st10.offset_samples), len(st10.report_gaps)), (taught, gaps))
+c10.set_sensor_temp(5, 21.0, at=NOW - 5 * M)
+check("  ...a second report is trusted", (st10.sensor_at, st10.uses_estimate(NOW)), (NOW - 5 * M, False))
+c10.set_sensor_temp(5, 21.0, at=NOW)
+check("  ...and later ones as usual", st10.sensor_at, NOW)
+c11, st11 = back(20.4)
+check("a new value back is trusted at once", (st11.sensor_temp, st11.sensor_at), (20.4, NOW - 20 * M))
+c12, st12 = back(21.0)
+c12.set_sensor_temp(5, None)
+c12.set_sensor_temp(5, 21.0, at=NOW - 5 * M)
+check("lost again: the wait starts over", st12.sensor_at, NOW - 7 * H)
+c13 = dc.DutyCycleController(send_command=_send)
+c13.set_sensor_temp(5, None)
+c13.set_sensor_temp(5, 21.0, at=NOW)
+check("first value after a restart is taken", c13.rooms[5].sensor_temp, 21.0)
+
+# The same in recorded history: blank until the value changes.
+rows = [(NOW - 5 * H, 21.0), (NOW - 4 * H, None), (NOW - 3 * H, 21.0),
+        (NOW - 2 * H, 21.2), (NOW - H, 21.0)]
+check("history: cached value blanked", [v for _, v in dc.drop_echoes(rows)],
+      [21.0, None, None, 21.2, 21.0])
+
 if failures:
     print(f"\n{len(failures)} failure(s): {failures}")
     sys.exit(1)

@@ -462,6 +462,13 @@ class RoomDutyCycleState:
     # value is kept when the sensor goes unavailable. None with no sensor.
     sensor_temp: float | None = None
     sensor_at: datetime | None = None
+    # unavailable 이었다가 돌아온 값을 기다리는 중인지와, 그때 똑같은 값이 온
+    # 시각. 똑같은 값은 저장돼 있던 옛 값일 수 있어서 다음 보고까지 안 믿어요.
+    # Whether the sensor went unavailable since its last report, and when an
+    # identical value then came back. That may be a cached old value, so it
+    # is not trusted until the next report.
+    sensor_lost: bool = False
+    sensor_echo_at: datetime | None = None
     # 월패드 읽기 (시각, 값) 30분치와, 월패드가 센서보다 높게 읽은 차이 24시간치.
     # Wallpad readings (time, value) for 30 min, and 24 h of how much higher
     # the wallpad read than the sensor.
@@ -591,6 +598,14 @@ class RoomDutyCycleState:
         past = max(age - self.hold_s(), 0.0)
         return past / (past + SENSOR_BLEND_S)
 
+    def uses_estimate(self, now: datetime) -> bool:
+        """센서 값만으로 제어하는 게 아닌지 / Whether control leans on the
+        wallpad estimate. False for a room with no sensor, which runs on the
+        wallpad by design."""
+        if self.sensor_temp is None:
+            return self.wall_offset() is not None
+        return self.sensor_weight(now) > 0
+
     def temp_at(self, now: datetime) -> float | None:
         if self.sensor_temp is None:
             # 센서 값이 한 번도 없으면 추정값, 그것도 없으면 월패드.
@@ -633,6 +648,26 @@ class RoomDutyCycleState:
         cutoff = now - timedelta(seconds=OFFSET_WINDOW_S)
         while self.offset_samples and self.offset_samples[0][0] < cutoff:
             self.offset_samples.pop(0)
+
+
+def drop_echoes(
+    rows: list[tuple[datetime, float | None]],
+) -> list[tuple[datetime, float | None]]:
+    """끊겼다가 똑같이 돌아온 값을 None 으로 / Blank values that came back
+    identical after unavailable, until the value changes: they may be cached.
+    Recorded rows are changes only, so a second report cannot be seen here."""
+    out: list[tuple[datetime, float | None]] = []
+    value: float | None = None
+    lost = False
+    for at, v in rows:
+        if v is None:
+            lost = True
+        elif lost and v == value:
+            v = None
+        else:
+            value, lost = v, False
+        out.append((at, v))
+    return out
 
 
 def time_weighted_mean(
@@ -1182,11 +1217,25 @@ class DutyCycleController:
         value means unavailable/unknown: the last value stays and control
         moves to the wallpad estimate as it ages (SENSOR_HOLD_S). The tick is
         not woken: the next 30 s tick picking up the value is soon enough.
+
+        unavailable 뒤에 똑같은 값이 돌아오면 저장돼 있던 값일 수 있어서,
+        보고가 한 번 더 올 때까지 살아난 것으로 치지 않아요.
+        An identical value right after unavailable may be a cached one, so
+        the sensor does not count as back until it reports once more.
         """
         st = self._get_or_create(self._norm_room(room))
         if temp is None:
+            st.sensor_lost = True
+            st.sensor_echo_at = None
             return
         at = at or datetime.now()
+        if st.sensor_lost and temp == st.sensor_temp:
+            if st.sensor_echo_at is None:
+                st.sensor_echo_at = at
+            if at <= st.sensor_echo_at:
+                return
+        st.sensor_lost = False
+        st.sensor_echo_at = None
         st.note_report(at)
         st.sensor_temp = temp
         st.sensor_at = at
@@ -1198,6 +1247,8 @@ class DutyCycleController:
         st = self._get_or_create(self._norm_room(room))
         st.sensor_temp = None
         st.sensor_at = None
+        st.sensor_lost = False
+        st.sensor_echo_at = None
         st.offset_samples.clear()
         st.report_gaps.clear()
         st.on_estimate = False
@@ -1221,6 +1272,7 @@ class DutyCycleController:
         st = self._get_or_create(self._norm_room(room))
         if not wall or not sensor:
             return 0
+        sensor = drop_echoes(sensor)
         # 기록은 값이 바뀔 때만 남아서 간격이 실제보다 길어요: 줄어들 수는
         # 있어도 너무 짧게 잡지는 않아요. 실시간 간격이 뒤에 이어져요.
         # Recorded rows are changes, so these gaps run long, never short;
@@ -1581,7 +1633,7 @@ class DutyCycleController:
         if offset is not None:
             out["duty_cycle_wallpad_offset"] = round(offset, 2)
         now = datetime.now()
-        if st.sensor_weight(now) > 0 or (st.sensor_temp is None and offset is not None):
+        if st.uses_estimate(now):
             # 센서가 조용해서 추정값을 섞는 중 / The sensor is quiet and the
             # estimate is being blended in.
             if st.sensor_at is not None:
@@ -1807,11 +1859,12 @@ class DutyCycleController:
         """오차를 천천히 쌓아요 / Sum the error slowly into the trim.
 
         목표에서 TRIM_GATE_C 안쪽일 때만 쌓아서, 환기나 데우는 중의 큰 오차가
-        보정을 끌고 가지 않아요. 야간 한도나 부스트 중에도 멈춰요 (일부러 다르게
-        데우는 중이니까요).
+        보정을 끌고 가지 않아요. 야간 한도나 부스트 중에도 멈추고 (일부러 다르게
+        데우는 중이니까요), 센서가 조용해 추정값을 쓰는 동안에도 멈춰요.
         Only within TRIM_GATE_C of target, so an airing or a warm-up does
         not drag it along; held too while the night cap or a boost runs,
-        since those heat differently on purpose.
+        since those heat differently on purpose, and while a quiet sensor
+        is being estimated, since the estimate's own error would add up.
         """
         last, state.trim_at = state.trim_at, now
         if (
@@ -1819,6 +1872,7 @@ class DutyCycleController:
             or state.preset != PRESET_DUTY_CYCLE
             or self.boosting(state, now)
             or self.night_capped(state.room, now)
+            or state.uses_estimate(now)
         ):
             return
         temp = state.control_temp
