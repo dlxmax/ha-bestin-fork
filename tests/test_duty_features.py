@@ -217,6 +217,37 @@ check("boost restored", c3.boost_until(5) is not None, True)
 c3.restore_extras(1, 9, datetime.now() - timedelta(minutes=1))
 check("trim restore clamped", c3.rooms[1].trim_c, dc.TRIM_MAX_C)
 check("ended boost dropped", c3.boost_until(1), None)
+# ---- minimum rest: Duty cycle preset only, night cap and upkeep still apply
+c = controller()
+c.setback.enabled = False
+duty_p, away_p, frost_p = (
+    dc.PRESET_PROFILES[p] for p in ("duty_cycle", "away", "frost")
+)
+check("min rest default", c.rest_s(duty_p, 100, 1), 900.0)
+c = controller(min_rest_minutes=10)
+c.setback.enabled = False
+check("min rest option", c.rest_s(duty_p, 100, 1), 600.0)
+c.set_min_rest_minutes(8)
+check("min rest set", c.rest_s(duty_p, 100, 1), 480.0)
+check("min rest: low duty still rests longer", c.rest_s(duty_p, 10, 1), 2700.0)
+check("min rest: away keeps its own", c.rest_s(away_p, 100, 1), 1200.0)
+check("min rest: frost keeps its own", c.rest_s(frost_p, 100, 1), 1800.0)
+st = c.rooms[1]
+st.last_sent_phase = False
+now = datetime.now()
+st.phase_started_at = now - timedelta(minutes=9)
+check("min rest: opens after 9 min at 8", c._decide_phase(st, duty_p, 100, now), True)
+c.set_min_rest_minutes(20)
+check("min rest: still resting at 20", c._decide_phase(st, duty_p, 100, now), None)
+c.upkeep.minutes = 10
+check("min rest holds over upkeep", c.rest_s(duty_p, 0, 1), 1200.0)
+c.upkeep.minutes = 0
+c.set_min_rest_minutes(5)
+c.setback.enabled = True
+check("min rest: night cap still applies", c.rest_s(duty_p, 100, 1), 1500.0)
+for value, want in ((1, 5.0), (99, 60.0), ("bad", 15.0), (None, 15.0)):
+    check(f"min rest clamp {value}", dc.clamp_min_rest_minutes(value), want)
+
 check("boost clamp", dc.clamp_boost_minutes(1), dc.BOOST_MIN_RANGE[0])
 
 if failures:

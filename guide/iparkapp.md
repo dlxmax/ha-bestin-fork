@@ -84,7 +84,7 @@ RS-485, 스마트홈 1.0, iPark 스마트홈 앱, 베스틴 3.0, 스마트홈 2.
 | 프리셋 / Preset | 목표 온도 / Target | 최소 휴지 / Min rest | 용도 / Use case |
 |---|---|---|---|
 | **월패드 제어 / Wall unit** _(기본 / default)_ | 사용자 지정 / user | 없음 / none | 월패드가 자체 센서로 제어해요. 선택하면 22°C로 켜져요. / The wallpad runs the room on its own sensor. Picking it turns the room on at 22°C. |
-| **듀티 사이클 / Duty cycle** | 22°C (바꾼 값을 기억) / 22°C (remembers your change) | 15분 / min | 낮과 밤 모두 사용하고 온도만 바꾸세요. / Use it day and night and just change the temperature. |
+| **듀티 사이클 / Duty cycle** | 22°C (바꾼 값을 기억) / 22°C (remembers your change) | 15분 (변경 가능) / 15 min (adjustable) | 낮과 밤 모두 사용하고 온도만 바꾸세요. / Use it day and night and just change the temperature. |
 | **외출 / Away** | 16°C | 20분 / min | 출근하거나 여행할 때 사용해요. 월패드에서 온도를 바꾸면 끝나요. / Work day or trip. A temperature change at the wallpad ends it. |
 | **동파 방지 / Frost** | 9°C | 30분 / min | 방을 오래 비울 때 사용해요. 월패드에서 꺼도 계속 작동하고, HA에서 끄면 멈춰요. / Long unoccupied. Keeps guarding when turned off at the wallpad; turning it off in HA pauses it. |
 
@@ -140,6 +140,8 @@ Blueprint를 가져온 뒤 HA 화면에서 방과 시각을 채우세요. 예전
   ***If the sensor drops out**, its last value is used for an hour, then control moves over to the wallpad's temperature by the 12-hour mark, corrected for how far apart the two usually read.*
 - **밸브 열림 시간**: 펄스 한 번에 밸브를 여는 시간이에요(2~30분, 기본 5분). 배관이 짧은 방은 줄이고, 긴 방은 늘리세요.  
   ***Valve open time**: the length of one pulse (2 to 30 min, default 5). Use less for a room with a short pipe loop and more for a long one.*
+- **최소 휴지**: 밸브를 닫은 뒤 다시 열기까지 쉬는 가장 짧은 시간이에요(5~60분, 기본 15분). 듀티 사이클 프리셋을 쓰는 모든 방에 적용되고, 부스트도 이 시간을 지켜요. 최소 휴지만 두고 계속 난방해도 목표 온도에 도달하지 못하는 방이 있으면 줄이세요. 줄이면 펄스와 서버 요청이 늘어나요. 펄스 순서를 정했다면 먼저 휴지를 마친 방을 따라 다른 방도 함께 열리므로, 실제 휴지가 이보다 짧아질 수 있어요.  
+  ***Minimum rest**: the shortest time from the valve closing to its next opening (5 to 60 min, default 15). It covers every room on the Duty cycle preset, boost included. Lower it if a room can't reach its target even with only the minimum rest between pulses. A lower value means more pulses and more server requests. With a pulse order set, rooms open along with the first one to finish its rest, so their actual rest can be shorter than this.*
 - **펄스 순서**: 방 번호를 쉼표로 적으면(예: 5,3,4,2,1) 그 방들은 동시에 열리지 않고 순서대로 이어서 열려요. 배관이 가장 짧은 방을 맨 앞에 두세요. 분배기에서 식은 물을 빨리 밀어내서 뒤쪽 방이 더 뜨거운 물을 받아요. 비워 두면 방마다 따로 작동해요.  
   ***Pulse order**: list room numbers separated by commas (for example 5,3,4,2,1) and those rooms open one after another, never together. Put the room with the shortest loop first: it clears the cooled water from the manifold fastest, so later rooms get hotter water. Leave it empty to let each room run on its own.*
 

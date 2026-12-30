@@ -46,6 +46,7 @@ from .duty_cycle import (
 )
 from .iparkapp_const import (
     CONF_BOOST_MINUTES,
+    CONF_DUTY_MIN_REST,
     CONF_DUTY_PULSE_ORDER,
     ROOM_PROBE_RANGE,
     night_setback_from_options,
@@ -219,6 +220,7 @@ class BestinController:
             slab_upkeep=slab_upkeep_from_options(options),
             room_night_pulses=room_night_pulses(options),
             boost_minutes=options.get(CONF_BOOST_MINUTES),
+            min_rest_minutes=options.get(CONF_DUTY_MIN_REST),
             # 펄스는 다른 명령처럼 큐가 ACK 가 올 때까지 다시 보내요. 제어기는
             # 따로 읽어 확인하거나 다시 보내지 않아요.
             # Pulses are resent by the queue until ACKed, like every other

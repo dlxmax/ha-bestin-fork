@@ -187,10 +187,14 @@ CONF_SLAB_UPKEEP_CEILING = "slab_upkeep_ceiling"
 # and the boost length in minutes.
 CONF_NIGHT_ROOM_PREFIX = "night_setback_room_"
 CONF_BOOST_MINUTES = "boost_minutes"
+# 듀티 사이클 최소 휴지 (분) 옵션 키 / Options key for the Duty cycle preset's
+# minimum rest in minutes.
+CONF_DUTY_MIN_REST = "duty_min_rest_minutes"
 
 ROOM_SETTING_PREFIXES = (
     CONF_ROOM_TEMP_SENSOR_PREFIX, CONF_VALVE_OPEN_PREFIX, CONF_NIGHT_SETBACK,
     "slab_upkeep", CONF_BOOST_MINUTES, CONF_DUTY_PULSE_ORDER,
+    CONF_DUTY_MIN_REST,
 )
 
 

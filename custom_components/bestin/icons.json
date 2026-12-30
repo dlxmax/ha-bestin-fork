@@ -33,6 +33,9 @@
       "night_setback_pulses": {
         "default": "mdi:pulse"
       },
+      "duty_min_rest": {
+        "default": "mdi:timer-pause-outline"
+      },
       "slab_upkeep_minutes": {
         "default": "mdi:heating-coil"
       },

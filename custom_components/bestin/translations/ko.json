@@ -294,6 +294,9 @@
             "night_setback_pulses": {
                 "name": "듀티 사이클 야간 시간당 펄스"
             },
+            "duty_min_rest": {
+                "name": "듀티 사이클 최소 휴지"
+            },
             "slab_upkeep_minutes": {
                 "name": "듀티 사이클 바닥 유지 최대 펄스 간격"
             },

@@ -99,6 +99,7 @@ from .iparkapp_const import (
     make_unit_id,
     normalize_status,
     room_temp_sensor_key,
+    CONF_DUTY_MIN_REST,
     CONF_DUTY_PULSE_ORDER,
     night_setback_from_options,
     slab_upkeep_from_options,
@@ -339,6 +340,7 @@ class BestinIparkAppAPI:
             slab_upkeep=slab_upkeep_from_options(entry.options),
             room_night_pulses=room_night_pulses(entry.options),
             boost_minutes=entry.options.get(CONF_BOOST_MINUTES),
+            min_rest_minutes=entry.options.get(CONF_DUTY_MIN_REST),
             refresh=self._read_room_now,
         )
         # 방마다 고른 온도계 (방 번호 → entity_id). 온도조절기 기기 페이지의

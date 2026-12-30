@@ -431,6 +431,21 @@ BOOST_MIN_RANGE = (10.0, 240.0)
 BOOST_CEILING_C = 1.0
 
 
+# 듀티 사이클 프리셋의 최소 휴지 (분). 외출과 동파 방지는 프로파일 값을 써요.
+# Minimum rest for the Duty cycle preset, in minutes. Away and Frost keep
+# their profile's own.
+MIN_REST_DEFAULT_MIN = PRESET_PROFILES[PRESET_DUTY_CYCLE].min_rest_s / 60
+MIN_REST_RANGE = (5.0, 60.0)
+
+
+def clamp_min_rest_minutes(value: Any) -> float:
+    try:
+        minutes = float(value)
+    except (TypeError, ValueError):
+        return MIN_REST_DEFAULT_MIN
+    return min(max(minutes, MIN_REST_RANGE[0]), MIN_REST_RANGE[1])
+
+
 def clamp_boost_minutes(value: Any) -> float:
     try:
         minutes = float(value)
@@ -722,6 +737,7 @@ class DutyCycleController:
         slab_upkeep: SlabUpkeep | None = None,
         room_night_pulses: dict[int, Any] | None = None,
         boost_minutes: Any = None,
+        min_rest_minutes: Any = None,
         link_up: Callable[[], bool] | None = None,
         acked: bool = False,
     ) -> None:
@@ -745,6 +761,8 @@ class DutyCycleController:
         self.boost_minutes: float = clamp_boost_minutes(
             BOOST_DEFAULT_MIN if boost_minutes in (None, "") else boost_minutes
         )
+        # 듀티 사이클 최소 휴지 (분) / Duty cycle minimum rest in minutes.
+        self.min_rest_minutes: float = clamp_min_rest_minutes(min_rest_minutes)
         # 바닥 유지 펄스 (기기 페이지에서 정해 옵션에 저장).
         # Slab upkeep, set on the device page and saved in the options.
         self.upkeep: SlabUpkeep = slab_upkeep or SlabUpkeep()
@@ -1511,6 +1529,26 @@ class DutyCycleController:
                     self._on_state_change(st.room, st)
         self._wake.set()
 
+    def min_rest_s(self, profile: PresetProfile) -> float:
+        """이 프리셋의 최소 휴지 (초) / The preset's minimum rest in seconds."""
+        if profile.name == PRESET_DUTY_CYCLE:
+            return self.min_rest_minutes * 60.0
+        return float(profile.min_rest_s)
+
+    def set_min_rest_minutes(self, minutes: Any) -> None:
+        """기기 페이지에서 바꾼 최소 휴지, 지금 쉬는 방에도 적용돼요 / Minimum
+        rest set on the device page; it applies to a rest already running."""
+        self.min_rest_minutes = clamp_min_rest_minutes(minutes)
+        LOGGER.info(
+            "듀티 사이클 최소 휴지 / duty cycle minimum rest: %g min",
+            self.min_rest_minutes,
+        )
+        if self._on_state_change:
+            for st in self.rooms.values():
+                if st.preset == PRESET_DUTY_CYCLE:
+                    self._on_state_change(st.room, st)
+        self._wake.set()
+
     def rest_s(
         self, profile: PresetProfile, duty: float, room: int | None = None
     ) -> float | None:
@@ -1523,7 +1561,7 @@ class DutyCycleController:
         if duty <= 0:
             return upkeep
         pulse = self.pulse_s if room is None else self.pulse_for(room)
-        rest = float(profile.min_rest_s)
+        rest = self.min_rest_s(profile)
         if duty < 100:
             rest = max(rest, pulse * (100.0 / duty - 1.0))
         if self.night_capped(room):
@@ -1552,7 +1590,7 @@ class DutyCycleController:
         if temp is None or temp > self.target_for(st) + self.upkeep.ceiling_c:
             return None
         return max(
-            float(profile.min_rest_s),
+            self.min_rest_s(profile),
             self.upkeep.minutes * 60.0 - self.pulse_for(room),
         )
 

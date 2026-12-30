@@ -294,6 +294,9 @@
             "night_setback_pulses": {
                 "name": "Duty cycle night pulses per hour"
             },
+            "duty_min_rest": {
+                "name": "Duty cycle minimum rest"
+            },
             "slab_upkeep_minutes": {
                 "name": "Duty cycle slab upkeep max interval"
             },

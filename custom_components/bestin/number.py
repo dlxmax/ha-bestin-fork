@@ -1,5 +1,5 @@
 """Number platform for BESTIN: each room's valve open time, the night
-setback's pulses an hour, slab upkeep, and the boost length.
+setback's pulses an hour, slab upkeep, the boost length and the minimum rest.
 
 듀티 사이클이 한 번 펄스할 때 밸브를 여는 시간이에요. 온도조절기 기기
 페이지에 있고, 바꾸면 다음 틱부터 (지금 열려 있는 펄스에도) 바로 적용돼요.
@@ -18,6 +18,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .duty_cycle import (
     BOOST_MIN_RANGE,
+    MIN_REST_RANGE,
     PULSE_MIN_RANGE,
     SETBACK_PULSES_RANGE,
     UPKEEP_CEILING_RANGE,
@@ -26,6 +27,7 @@ from .duty_cycle import (
 from .hub import BestinHub
 from .iparkapp_const import (
     CONF_BOOST_MINUTES,
+    CONF_DUTY_MIN_REST,
     CONF_NIGHT_SETBACK_PULSES,
     CONF_SLAB_UPKEEP_CEILING,
     CONF_SLAB_UPKEEP_MINUTES,
@@ -46,6 +48,7 @@ async def async_setup_entry(
         lambda support: support[1], ValveOpenTime, async_add_entities,
         whole_device=(
             NightSetbackPulses, SlabUpkeepMinutes, SlabUpkeepCeiling, BoostMinutes,
+            MinimumRest,
         ),
     )
     return True
@@ -146,4 +149,25 @@ class BoostMinutes(HeatingSetting, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         self.hub.api.duty_cycle.set_boost_minutes(value)
         self.save_option(CONF_BOOST_MINUTES, value)
+        self.async_write_ha_state()
+
+
+class MinimumRest(HeatingSetting, NumberEntity):
+    """듀티 사이클 프리셋의 최소 휴지 (분) / The Duty cycle preset's shortest
+    rest between pulses, in minutes. Away and Frost keep their own."""
+
+    KEY = "duty_min_rest"
+    _attr_native_min_value = MIN_REST_RANGE[0]
+    _attr_native_max_value = MIN_REST_RANGE[1]
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+    _attr_mode = NumberMode.BOX
+
+    @property
+    def native_value(self) -> float:
+        return self.hub.api.duty_cycle.min_rest_minutes
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.hub.api.duty_cycle.set_min_rest_minutes(value)
+        self.save_option(CONF_DUTY_MIN_REST, value)
         self.async_write_ha_state()
